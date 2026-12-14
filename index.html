@@ -9,6 +9,7 @@
 <meta name="apple-mobile-web-app-title" content="F1 2026">
 <meta name="theme-color" content="#090d14">
 <link rel="manifest" href="./manifest.json">
+<link rel="icon" href="data:,">
 <title>F1 2026 Shanghai GLB Track — iPhone 15 Pro</title>
 <script type="importmap">
 {
@@ -475,6 +476,13 @@
     -webkit-backdrop-filter: none;
     pointer-events: none;
     display: block;
+    transition: transform 0.2s ease, opacity 0.2s ease, bottom 0.2s ease;
+  }
+  body.cam-cockpit .telemetry {
+    bottom: max(2px, var(--sab));
+    transform: translateX(-50%) scale(0.56);
+    transform-origin: bottom center;
+    opacity: 0.78;
   }
   .f125-dial-svg {
     position: absolute;
@@ -1132,7 +1140,7 @@ function cellKey(cx, cz) {
 // Verified against original Shanghai GLB: only tire/Armco/fence/concrete barriers & paddock vehicles/tents
 // All ground-height asphalt, kerbs, runoff, painted aprons, grass, gravel, and pitlane remain included
 const EXCLUDE_GROUND_MAT_RE = /^(advert_side_a_(9|44|48|50|52|70|74|75))$/;
-const BARRIER_WALL_MAT_RE = /^(advert_side_a_(44|50))$/;
+const BARRIER_WALL_MAT_RE = /^(advert_side_a_(9|44|48|50|52|68|70))$/;
 function classifySurfaceMat(obj) {
   const mats = Array.isArray(obj.material) ? obj.material : [obj.material];
   const mName = mats.map((m) => (m && m.name ? m.name : '')).join(' ').trim();
@@ -1148,6 +1156,45 @@ function isBarrierWallMat(obj) {
   return BARRIER_WALL_MAT_RE.test(mName);
 }
 
+const BARRIER_GROUND_OFFSETS = [
+  [0, 0],
+  [2.2, 0], [-2.2, 0], [0, 2.2], [0, -2.2],
+  [4.0, 0], [-4.0, 0], [0, 4.0], [0, -4.0]
+];
+
+function sampleBarrierBaseGroundY(x, z, wallMinY) {
+  if (groundTriCount === 0) return null;
+  for (let oi = 0; oi < BARRIER_GROUND_OFFSETS.length; oi++) {
+    const sx = x + BARRIER_GROUND_OFFSETS[oi][0];
+    const sz = z + BARRIER_GROUND_OFFSETS[oi][1];
+    const bucket = groundGrid.get(cellKey(Math.floor(sx / GRID_CELL), Math.floor(sz / GRID_CELL)));
+    if (!bucket || bucket.length === 0) continue;
+    let lowestY = null;
+    for (let i = 0; i < bucket.length; i++) {
+      const o = bucket[i] * 9;
+      const ax = groundTris[o], ay = groundTris[o + 1], az = groundTris[o + 2];
+      const bx = groundTris[o + 3], by = groundTris[o + 4], bz = groundTris[o + 5];
+      const cx = groundTris[o + 6], cy = groundTris[o + 7], cz = groundTris[o + 8];
+      const v0x = cx - ax, v0z = cz - az;
+      const v1x = bx - ax, v1z = bz - az;
+      const v2x = sx - ax, v2z = sz - az;
+      const den = v0x * v1z - v1x * v0z;
+      if (Math.abs(den) < 1e-10) continue;
+      const invDen = 1 / den;
+      const u = (v2x * v1z - v1x * v2z) * invDen;
+      if (u < -0.015 || u > 1.015) continue;
+      const v = (v0x * v2z - v2x * v0z) * invDen;
+      if (v < -0.015 || u + v > 1.015) continue;
+      const y = ay + u * (cy - ay) + v * (by - ay);
+      if (y >= wallMinY - 9.0 && y <= wallMinY + 2.5) {
+        if (lowestY === null || y < lowestY) lowestY = y;
+      }
+    }
+    if (lowestY !== null) return lowestY;
+  }
+  return null;
+}
+
 function buildGroundGrid(model) {
   groundGrid = new Map();
   barrierGrid = new Map();
@@ -1156,15 +1203,15 @@ function buildGroundGrid(model) {
   let surfBuf = new Uint8Array(cap);
   let count = 0;
 
-  let bCap = 32768;
-  let bBuf = new Float32Array(bCap * 6);
-  let bCount = 0;
+  const barrierMeshList = [];
 
+  // Pass 1: Build complete driveable ground triangle grid
   model.traverse((obj) => {
     if (!obj.isMesh || !obj.geometry) return;
     const surfType = classifySurfaceMat(obj);
     const isBarrier = isBarrierWallMat(obj);
-    if (surfType < 0 && !isBarrier) return;
+    if (isBarrier) barrierMeshList.push(obj);
+    if (surfType < 0) return;
 
     const geom = obj.geometry;
     const pos = geom.attributes.position;
@@ -1208,88 +1255,146 @@ function buildGroundGrid(model) {
       if (lenSq < 1e-6) continue;
 
       const absNy = Math.abs(ny);
+      // Double-sided acceptance of near-horizontal ground triangles (|ny|/|n| >= 0.70)
+      if (absNy * absNy < 0.49 * lenSq) continue;
 
-      if (surfType >= 0) {
-        // Double-sided acceptance of near-horizontal ground triangles (|ny|/|n| >= 0.70)
-        if (absNy * absNy < 0.49 * lenSq) continue;
-
-        if (count >= cap) {
-          cap *= 2;
-          const next = new Float32Array(cap * 9);
-          next.set(buf);
-          buf = next;
-          const nextS = new Uint8Array(cap);
-          nextS.set(surfBuf);
-          surfBuf = nextS;
-        }
-        const o = count * 9;
-        buf[o] = ax; buf[o + 1] = ay; buf[o + 2] = az;
-        buf[o + 3] = bx; buf[o + 4] = by; buf[o + 5] = bz;
-        buf[o + 6] = cx; buf[o + 7] = cy; buf[o + 8] = cz;
-        surfBuf[count] = surfType;
-
-        const minX = ax < bx ? (ax < cx ? ax : cx) : (bx < cx ? bx : cx);
-        const maxX = ax > bx ? (ax > cx ? ax : cx) : (bx > cx ? bx : cx);
-        const minZ = az < bz ? (az < cz ? az : cz) : (bz < cz ? bz : cz);
-        const maxZ = az > bz ? (az > cz ? az : cz) : (bz > cz ? bz : cz);
-        const gx0 = Math.floor(minX / GRID_CELL), gx1 = Math.floor(maxX / GRID_CELL);
-        const gz0 = Math.floor(minZ / GRID_CELL), gz1 = Math.floor(maxZ / GRID_CELL);
-        for (let gx = gx0; gx <= gx1; gx++) {
-          for (let gz = gz0; gz <= gz1; gz++) {
-            const k = cellKey(gx, gz);
-            let arr = groundGrid.get(k);
-            if (!arr) { arr = []; groundGrid.set(k, arr); }
-            arr.push(count);
-          }
-        }
-        count++;
-      } else if (isBarrier) {
-        // Vertical guardrail / concrete wall face: |ny|/|n| < 0.35
-        if (absNy * absNy >= 0.1225 * lenSq) continue;
-        const minY = ay < by ? (ay < cy ? ay : cy) : (by < cy ? by : cy);
-        const maxY = ay > by ? (ay > cy ? ay : cy) : (by > cy ? by : cy);
-        if (maxY - minY < 0.22) continue;
-
-        // Longest horizontal XZ edge of this vertical wall triangle
-        const d01 = (bx - ax) * (bx - ax) + (bz - az) * (bz - az);
-        const d12 = (cx - bx) * (cx - bx) + (cz - bz) * (cz - bz);
-        const d20 = (ax - cx) * (ax - cx) + (az - cz) * (az - cz);
-        let sx0 = ax, sz0 = az, sx1 = bx, sz1 = bz, maxD = d01;
-        if (d12 > maxD) { sx0 = bx; sz0 = bz; sx1 = cx; sz1 = cz; maxD = d12; }
-        if (d20 > maxD) { sx0 = cx; sz0 = cz; sx1 = ax; sz1 = az; maxD = d20; }
-        if (maxD < 0.09) continue; // skip sub-30cm slivers
-
-        if (bCount >= bCap) {
-          bCap *= 2;
-          const nextB = new Float32Array(bCap * 6);
-          nextB.set(bBuf);
-          bBuf = nextB;
-        }
-        const bo = bCount * 6;
-        bBuf[bo] = sx0; bBuf[bo + 1] = sz0;
-        bBuf[bo + 2] = sx1; bBuf[bo + 3] = sz1;
-        bBuf[bo + 4] = minY; bBuf[bo + 5] = maxY;
-
-        const minX = sx0 < sx1 ? sx0 : sx1, maxX = sx0 > sx1 ? sx0 : sx1;
-        const minZ = sz0 < sz1 ? sz0 : sz1, maxZ = sz0 > sz1 ? sz0 : sz1;
-        const gx0 = Math.floor((minX - 1.2) / GRID_CELL), gx1 = Math.floor((maxX + 1.2) / GRID_CELL);
-        const gz0 = Math.floor((minZ - 1.2) / GRID_CELL), gz1 = Math.floor((maxZ + 1.2) / GRID_CELL);
-        for (let gx = gx0; gx <= gx1; gx++) {
-          for (let gz = gz0; gz <= gz1; gz++) {
-            const k = cellKey(gx, gz);
-            let arr = barrierGrid.get(k);
-            if (!arr) { arr = []; barrierGrid.set(k, arr); }
-            arr.push(bCount);
-          }
-        }
-        bCount++;
+      if (count >= cap) {
+        cap *= 2;
+        const next = new Float32Array(cap * 9);
+        next.set(buf);
+        buf = next;
+        const nextS = new Uint8Array(cap);
+        nextS.set(surfBuf);
+        surfBuf = nextS;
       }
+      const o = count * 9;
+      buf[o] = ax; buf[o + 1] = ay; buf[o + 2] = az;
+      buf[o + 3] = bx; buf[o + 4] = by; buf[o + 5] = bz;
+      buf[o + 6] = cx; buf[o + 7] = cy; buf[o + 8] = cz;
+      surfBuf[count] = surfType;
+
+      const minX = ax < bx ? (ax < cx ? ax : cx) : (bx < cx ? bx : cx);
+      const maxX = ax > bx ? (ax > cx ? ax : cx) : (bx > cx ? bx : cx);
+      const minZ = az < bz ? (az < cz ? az : cz) : (bz < cz ? bz : cz);
+      const maxZ = az > bz ? (az > cz ? az : cz) : (bz > cz ? bz : cz);
+      const gx0 = Math.floor(minX / GRID_CELL), gx1 = Math.floor(maxX / GRID_CELL);
+      const gz0 = Math.floor(minZ / GRID_CELL), gz1 = Math.floor(maxZ / GRID_CELL);
+      for (let gx = gx0; gx <= gx1; gx++) {
+        for (let gz = gz0; gz <= gz1; gz++) {
+          const k = cellKey(gx, gz);
+          let arr = groundGrid.get(k);
+          if (!arr) { arr = []; groundGrid.set(k, arr); }
+          arr.push(count);
+        }
+      }
+      count++;
     }
   });
 
   groundTris = buf.subarray(0, count * 9);
   groundTriSurf = surfBuf.subarray(0, count);
   groundTriCount = count;
+
+  // Pass 2: Extract ground-anchored vertical perimeter walls (tire walls, Armco, concrete, billboards)
+  // Strictly filters |ny| < 0.35 and bottom close to local road height (excluding overhead gantries & bridges)
+  let bCap = 32768;
+  let bBuf = new Float32Array(bCap * 6);
+  let bCount = 0;
+
+  for (let mi = 0; mi < barrierMeshList.length; mi++) {
+    const obj = barrierMeshList[mi];
+    const geom = obj.geometry;
+    const pos = geom.attributes.position;
+    if (!pos) continue;
+    const idx = geom.index;
+    const triCount = idx ? ((idx.count / 3) | 0) : ((pos.count / 3) | 0);
+    const m = obj.matrixWorld.elements;
+    const m0 = m[0], m1 = m[1], m2 = m[2];
+    const m4 = m[4], m5 = m[5], m6 = m[6];
+    const m8 = m[8], m9 = m[9], m10 = m[10];
+    const m12 = m[12], m13 = m[13], m14 = m[14];
+
+    for (let t = 0; t < triCount; t++) {
+      const b = t * 3;
+      const i0 = idx ? idx.getX(b) : b;
+      const i1 = idx ? idx.getX(b + 1) : b + 1;
+      const i2 = idx ? idx.getX(b + 2) : b + 2;
+
+      const x0 = pos.getX(i0), y0 = pos.getY(i0), z0 = pos.getZ(i0);
+      const x1 = pos.getX(i1), y1 = pos.getY(i1), z1 = pos.getZ(i1);
+      const x2 = pos.getX(i2), y2 = pos.getY(i2), z2 = pos.getZ(i2);
+
+      const ax = m0 * x0 + m4 * y0 + m8 * z0 + m12;
+      const ay = m1 * x0 + m5 * y0 + m9 * z0 + m13;
+      const az = m2 * x0 + m6 * y0 + m10 * z0 + m14;
+
+      const bx = m0 * x1 + m4 * y1 + m8 * z1 + m12;
+      const by = m1 * x1 + m5 * y1 + m9 * z1 + m13;
+      const bz = m2 * x1 + m6 * y1 + m10 * z1 + m14;
+
+      const cx = m0 * x2 + m4 * y2 + m8 * z2 + m12;
+      const cy = m1 * x2 + m5 * y2 + m9 * z2 + m13;
+      const cz = m2 * x2 + m6 * y2 + m10 * z2 + m14;
+
+      const abx = bx - ax, aby = by - ay, abz = bz - az;
+      const acx = cx - ax, acy = cy - ay, acz = cz - az;
+      const nx = aby * acz - abz * acy;
+      const ny = abz * acx - abx * acz;
+      const nz = abx * acy - aby * acx;
+      const lenSq = nx * nx + ny * ny + nz * nz;
+      if (lenSq < 1e-6) continue;
+
+      const absNy = Math.abs(ny);
+      // Near-vertical barrier face: |ny| / |n| < 0.35
+      if (absNy * absNy >= 0.1225 * lenSq) continue;
+
+      const minY = ay < by ? (ay < cy ? ay : cy) : (by < cy ? by : cy);
+      const maxY = ay > by ? (ay > cy ? ay : cy) : (by > cy ? by : cy);
+      if (maxY - minY < 0.18) continue;
+
+      // Longest horizontal XZ edge of this vertical wall triangle
+      const d01 = (bx - ax) * (bx - ax) + (bz - az) * (bz - az);
+      const d12 = (cx - bx) * (cx - bx) + (cz - bz) * (cz - bz);
+      const d20 = (ax - cx) * (ax - cx) + (az - cz) * (az - cz);
+      let sx0 = ax, sz0 = az, sx1 = bx, sz1 = bz, maxD = d01;
+      if (d12 > maxD) { sx0 = bx; sz0 = bz; sx1 = cx; sz1 = cz; maxD = d12; }
+      if (d20 > maxD) { sx0 = cx; sz0 = cz; sx1 = ax; sz1 = az; maxD = d20; }
+      if (maxD < 0.04) continue; // skip sub-20cm micro-slivers
+
+      const midX = (sx0 + sx1) * 0.5;
+      const midZ = (sz0 + sz1) * 0.5;
+      const localGY = sampleBarrierBaseGroundY(midX, midZ, minY);
+      // Strict ground-proximity check: rejects overhead gantries, bridges, and upper catchfence rails
+      if (localGY === null) continue;
+      if (minY > localGY + 1.15 || minY < localGY - 2.2 || maxY < localGY + 0.28) continue;
+
+      if (bCount >= bCap) {
+        bCap *= 2;
+        const nextB = new Float32Array(bCap * 6);
+        nextB.set(bBuf);
+        bBuf = nextB;
+      }
+      const bo = bCount * 6;
+      bBuf[bo] = sx0; bBuf[bo + 1] = sz0;
+      bBuf[bo + 2] = sx1; bBuf[bo + 3] = sz1;
+      bBuf[bo + 4] = minY; bBuf[bo + 5] = maxY;
+
+      const minX = sx0 < sx1 ? sx0 : sx1, maxX = sx0 > sx1 ? sx0 : sx1;
+      const minZ = sz0 < sz1 ? sz0 : sz1, maxZ = sz0 > sz1 ? sz0 : sz1;
+      const gx0 = Math.floor((minX - 1.2) / GRID_CELL), gx1 = Math.floor((maxX + 1.2) / GRID_CELL);
+      const gz0 = Math.floor((minZ - 1.2) / GRID_CELL), gz1 = Math.floor((maxZ + 1.2) / GRID_CELL);
+      for (let gx = gx0; gx <= gx1; gx++) {
+        for (let gz = gz0; gz <= gz1; gz++) {
+          const k = cellKey(gx, gz);
+          let arr = barrierGrid.get(k);
+          if (!arr) { arr = []; barrierGrid.set(k, arr); }
+          arr.push(bCount);
+        }
+      }
+      bCount++;
+    }
+  }
+
   barrierSegs = bBuf.subarray(0, bCount * 6);
   barrierSegCount = bCount;
 }
@@ -1366,43 +1471,46 @@ function sampleGroundHeight(x, z, refY, maxUp = 1.6, maxDown = 2.8) {
   return hit ? hit.y : null;
 }
 
-function resolveBarrierAndBounds(x, z, y, wvx, wvz) {
+function resolveBarrierAndBounds(x, z, y, wvx, wvz, isLowSpeed = false) {
   let outX = x, outZ = z, outVx = wvx, outVz = wvz;
   let collided = false;
+  let sumNx = 0, sumNz = 0;
   const CAR_RADIUS = 0.92;
 
   // 1. Clamp to outer track map bounding box with tangential sliding
   if (trackBounds) {
     if (outX < trackBounds.minX) {
-      outX = trackBounds.minX;
-      if (outVx < 0) outVx = 0;
-      outVz *= 0.92;
-      collided = true;
+      outX = trackBounds.minX + (isLowSpeed ? 0.04 : 0);
+      if (outVx < 0) outVx = isLowSpeed ? 0.25 : 0;
+      outVz *= 0.94;
+      sumNx += 1; collided = true;
     } else if (outX > trackBounds.maxX) {
-      outX = trackBounds.maxX;
-      if (outVx > 0) outVx = 0;
-      outVz *= 0.92;
-      collided = true;
+      outX = trackBounds.maxX - (isLowSpeed ? 0.04 : 0);
+      if (outVx > 0) outVx = isLowSpeed ? -0.25 : 0;
+      outVz *= 0.94;
+      sumNx -= 1; collided = true;
     }
     if (outZ < trackBounds.minZ) {
-      outZ = trackBounds.minZ;
-      if (outVz < 0) outVz = 0;
-      outVx *= 0.92;
-      collided = true;
+      outZ = trackBounds.minZ + (isLowSpeed ? 0.04 : 0);
+      if (outVz < 0) outVz = isLowSpeed ? 0.25 : 0;
+      outVx *= 0.94;
+      sumNz += 1; collided = true;
     } else if (outZ > trackBounds.maxZ) {
-      outZ = trackBounds.maxZ;
-      if (outVz > 0) outVz = 0;
-      outVx *= 0.92;
-      collided = true;
+      outZ = trackBounds.maxZ - (isLowSpeed ? 0.04 : 0);
+      if (outVz > 0) outVz = isLowSpeed ? -0.25 : 0;
+      outVx *= 0.94;
+      sumNz -= 1; collided = true;
     }
   }
 
-  // 2. Vertical guardrail / concrete wall collision with smooth tangential sliding
+  // 2. Vertical guardrail / tire wall / concrete wall collision with smooth tangential sliding
+  let wallHit = false;
+  let wSumNx = 0, wSumNz = 0;
   if (barrierSegCount > 0) {
     const bucket = barrierGrid.get(cellKey(Math.floor(outX / GRID_CELL), Math.floor(outZ / GRID_CELL)));
     if (bucket && bucket.length > 0) {
-      const carYMin = y + 0.18;
-      const carYMax = y + 1.35;
+      const carYMin = y + 0.16;
+      const carYMax = y + 1.40;
       const rSq = CAR_RADIUS * CAR_RADIUS;
       for (let i = 0; i < bucket.length; i++) {
         const bo = bucket[i] * 6;
@@ -1425,23 +1533,57 @@ function resolveBarrierAndBounds(x, z, y, wvx, wvz) {
           const pen = CAR_RADIUS - dist;
           outX += nx * pen;
           outZ += nz * pen;
+          wSumNx += nx;
+          wSumNz += nz;
           const vn = outVx * nx + outVz * nz;
           if (vn < 0) {
             // Remove inward velocity component and slide cleanly along wall tangent
-            outVx -= 1.05 * vn * nx;
-            outVz -= 1.05 * vn * nz;
+            const bounce = isLowSpeed ? 1.18 : 1.05;
+            outVx -= bounce * vn * nx;
+            outVz -= bounce * vn * nz;
             const tx = -nz, tz = nx;
             const vt = outVx * tx + outVz * tz;
-            outVx -= 0.06 * vt * tx;
-            outVz -= 0.06 * vt * tz;
+            const tDamp = isLowSpeed ? 0.03 : 0.06;
+            outVx -= tDamp * vt * tx;
+            outVz -= tDamp * vt * tz;
           }
+          wallHit = true;
           collided = true;
         }
       }
     }
   }
 
-  return { x: outX, z: outZ, wvx: outVx, wvz: outVz, collided };
+  if (wallHit) {
+    const wLen = Math.hypot(wSumNx, wSumNz);
+    if (wLen > 1e-6) {
+      const nux = wSumNx / wLen, nuz = wSumNz / wLen;
+      sumNx += nux;
+      sumNz += nuz;
+      if (isLowSpeed) {
+        // Extra 0.04m push-off clearance + slight outward normal rebound prevents consecutive-frame wall deadlock
+        outX += nux * 0.04;
+        outZ += nuz * 0.04;
+        const vnAfter = outVx * nux + outVz * nuz;
+        if (vnAfter < 0.28) {
+          const boost = 0.28 - vnAfter;
+          outVx += nux * boost;
+          outVz += nuz * boost;
+        }
+      }
+    }
+  }
+
+  const nLen = Math.hypot(sumNx, sumNz);
+  return {
+    x: outX,
+    z: outZ,
+    wvx: outVx,
+    wvz: outVz,
+    collided,
+    nx: nLen > 1e-6 ? sumNx / nLen : 0,
+    nz: nLen > 1e-6 ? sumNz / nLen : 0
+  };
 }
 
 function disposeGroup(group) {
@@ -1561,31 +1703,428 @@ function loadTrackGLB(url) {
   });
 }
 
-// --- Car GLB Loader (FIA 2026 1.900m calibration + 4 independent wheel pivots + steering wheel pivot) ---
+// --- Car GLB Loader (FIA 2026 1.900m calibration + PCA/Circle-Fit wheels + PCU-8D LCD + Active Aero + Tilted SW) ---
 const carRoot = new THREE.Group();
 scene.add(carRoot);
 const carBodyGroup = new THREE.Group();
 carRoot.add(carBodyGroup);
 let carMetrics = null;
-let carRig = { wheels: {}, steeringWheel: null, wheelSpin: 0, swMeshCount: 0 };
+let carRig = {
+  wheels: {},
+  steeringWheel: null,
+  swMount: null,
+  rearDrsPivot: null,
+  frontAeroPivot: null,
+  rearDrsAngle: 0,
+  frontAeroAngle: 0,
+  aeroOpenFrac: 0,
+  rearDrsTris: 0,
+  frontAeroTris: 0,
+  lcdAttached: false,
+  lcdTexture: null,
+  wheelSpin: 0,
+  swMeshCount: 0
+};
 
 const WHEEL_MAT_RE = /(?:wheel_hub|_wheel(?:\.\d+)?$|tread|sidewall|tyre|tire|discs?)/i;
 const TIRE_MAT_RE = /(?:tread|sidewall|tyre|tire)/i;
+const SIDEWALL_MAT_RE = /(?:sidewall|tyre_sides)/i;
 const SW_PRIMARY_RE = /(?:steeringwheel|(?:^|_)sw(?:\.\d+)?$)/i;
 const SW_EXCLUDE_RE = /(?:glass|mirror|paint|cinture|number|rear_light)/i;
+const SW_MOUNT_TILT_RAD = THREE.MathUtils.degToRad(18);
+const REAR_DRS_MAX_RAD = THREE.MathUtils.degToRad(28);
+const FRONT_AERO_MAX_RAD = THREE.MathUtils.degToRad(14);
 
 function getObjMatName(obj) {
   const mats = Array.isArray(obj.material) ? obj.material : [obj.material];
   return mats.map((m) => (m && m.name ? m.name : '')).join(' ').trim();
 }
 
-function buildTransformedSubGeometry(srcGeom, mw, pivotOrigin, triList) {
+// Kasa algebraic 2D circle fit
+function fitCircle2D(uArr, vArr) {
+  const n = uArr.length;
+  if (n < 10) return null;
+  let mu = 0, mv = 0;
+  for (let i = 0; i < n; i++) { mu += uArr[i]; mv += vArr[i]; }
+  mu /= n; mv /= n;
+  let suu = 0, suv = 0, svv = 0, suuu = 0, svvv = 0, suvv = 0, svuu = 0;
+  for (let i = 0; i < n; i++) {
+    const u = uArr[i] - mu, v = vArr[i] - mv;
+    const uu = u * u, vv = v * v;
+    suu += uu; suv += u * v; svv += vv;
+    suuu += uu * u; svvv += vv * v;
+    suvv += u * vv; svuu += v * uu;
+  }
+  const det = suu * svv - suv * suv;
+  if (Math.abs(det) < 1e-12) return null;
+  const rhs1 = 0.5 * (suuu + suvv);
+  const rhs2 = 0.5 * (svvv + svuu);
+  const uc = (rhs1 * svv - rhs2 * suv) / det;
+  const vc = (suu * rhs2 - suv * rhs1) / det;
+  if (!isFinite(uc) || !isFinite(vc)) return null;
+  let rSum = 0;
+  for (let i = 0; i < n; i++) {
+    rSum += Math.hypot(uArr[i] - (mu + uc), vArr[i] - (mv + vc));
+  }
+  return { u: mu + uc, v: mv + vc, r: rSum / n };
+}
+
+// 3x3 symmetric covariance minimum eigenvector (Jacobi) -> unit normal oriented toward +X
+function computeMinEigenvector3(pts) {
+  const n = pts.length;
+  if (n < 12) return { axis: new THREE.Vector3(1, 0, 0), ratio: 0 };
+  let mx = 0, my = 0, mz = 0;
+  for (let i = 0; i < n; i++) { mx += pts[i].x; my += pts[i].y; mz += pts[i].z; }
+  mx /= n; my /= n; mz /= n;
+  let cxx = 0, cxy = 0, cxz = 0, cyy = 0, cyz = 0, czz = 0;
+  for (let i = 0; i < n; i++) {
+    const x = pts[i].x - mx, y = pts[i].y - my, z = pts[i].z - mz;
+    cxx += x * x; cxy += x * y; cxz += x * z;
+    cyy += y * y; cyz += y * z; czz += z * z;
+  }
+  const A = [[cxx, cxy, cxz], [cxy, cyy, cyz], [cxz, cyz, czz]];
+  const V = [[1, 0, 0], [0, 1, 0], [0, 0, 1]];
+  for (let iter = 0; iter < 30; iter++) {
+    let p = 0, q = 1, maxOff = Math.abs(A[0][1]);
+    if (Math.abs(A[0][2]) > maxOff) { p = 0; q = 2; maxOff = Math.abs(A[0][2]); }
+    if (Math.abs(A[1][2]) > maxOff) { p = 1; q = 2; maxOff = Math.abs(A[1][2]); }
+    if (maxOff < 1e-12) break;
+    const tau = (A[q][q] - A[p][p]) / (2 * A[p][q]);
+    const t = (tau >= 0 ? 1 : -1) / (Math.abs(tau) + Math.sqrt(1 + tau * tau));
+    const c = 1 / Math.sqrt(1 + t * t), s = t * c;
+    const app = A[p][p], aqq = A[q][q], apq = A[p][q];
+    A[p][p] = app - t * apq;
+    A[q][q] = aqq + t * apq;
+    A[p][q] = A[q][p] = 0;
+    for (let r = 0; r < 3; r++) {
+      if (r !== p && r !== q) {
+        const arp = A[r][p], arq = A[r][q];
+        A[r][p] = A[p][r] = c * arp - s * arq;
+        A[r][q] = A[q][r] = s * arp + c * arq;
+      }
+      const vrp = V[r][p], vrq = V[r][q];
+      V[r][p] = c * vrp - s * vrq;
+      V[r][q] = s * vrp + c * vrq;
+    }
+  }
+  const order = [0, 1, 2].sort((a, b) => A[a][a] - A[b][b]);
+  const minIdx = order[0];
+  const midIdx = order[1];
+  const ratio = A[midIdx][midIdx] / Math.max(1e-12, A[minIdx][minIdx]);
+  const axis = new THREE.Vector3(V[0][minIdx], V[1][minIdx], V[2][minIdx]);
+  if (axis.lengthSq() < 1e-8) return { axis: new THREE.Vector3(1, 0, 0), ratio: 0 };
+  axis.normalize();
+  if (axis.x < 0) axis.negate();
+  return { axis, ratio };
+}
+
+function computeWheelCenterAndAxis(pts, fallbackBox, isLeft) {
+  const boxCenter = new THREE.Vector3();
+  fallbackBox.getCenter(boxCenter);
+  if (!pts || pts.length < 16) {
+    return { center: boxCenter, axleAxis: new THREE.Vector3(1, 0, 0) };
+  }
+
+  let minX = Infinity, maxX = -Infinity, minY = Infinity;
+  let meanX = 0, meanY = 0, meanZ = 0;
+  for (let i = 0; i < pts.length; i++) {
+    const p = pts[i];
+    if (p.x < minX) minX = p.x;
+    if (p.x > maxX) maxX = p.x;
+    if (p.y < minY) minY = p.y;
+    meanX += p.x; meanY += p.y; meanZ += p.z;
+  }
+  meanX /= pts.length; meanY /= pts.length; meanZ /= pts.length;
+  const midX = (minX + maxX) * 0.5;
+
+  // Use outer sidewall band for PCA so wide rear tires never flip min-variance axis to Z
+  const xCut = isLeft ? (midX + (maxX - midX) * 0.35) : (midX - (midX - minX) * 0.35);
+  const outerPts = [];
+  for (let i = 0; i < pts.length; i++) {
+    if (isLeft ? (pts[i].x > xCut) : (pts[i].x < xCut)) outerPts.push(pts[i]);
+  }
+  const pca = computeMinEigenvector3(outerPts.length >= 16 ? outerPts : pts);
+  let axleAxis = pca.axis;
+  if (!isFinite(axleAxis.x) || axleAxis.x < 0.90 || pca.ratio < 2.2) {
+    axleAxis = new THREE.Vector3(1, 0, 0);
+  }
+
+  // Filter out potential bottom contact-patch flat-spot vertices (bottom 1.5cm)
+  const fitPts = [];
+  for (let i = 0; i < pts.length; i++) {
+    if (pts[i].y > minY + 0.015) fitPts.push(pts[i]);
+  }
+  const usePts = fitPts.length >= 24 ? fitPts : pts;
+
+  // Project onto orthonormal wheel plane perpendicular to axleAxis so tilted inner/outer rings share exact center
+  const uAxis = new THREE.Vector3(0, 1, 0).addScaledVector(axleAxis, -axleAxis.y).normalize();
+  const vAxis = new THREE.Vector3().crossVectors(axleAxis, uAxis).normalize();
+  const origin = new THREE.Vector3(meanX, meanY, meanZ);
+  const uArr = new Float64Array(usePts.length);
+  const vArr = new Float64Array(usePts.length);
+  for (let i = 0; i < usePts.length; i++) {
+    const dx = usePts[i].x - origin.x;
+    const dy = usePts[i].y - origin.y;
+    const dz = usePts[i].z - origin.z;
+    uArr[i] = dx * uAxis.x + dy * uAxis.y + dz * uAxis.z;
+    vArr[i] = dx * vAxis.x + dy * vAxis.y + dz * vAxis.z;
+  }
+
+  const circle = fitCircle2D(uArr, vArr);
+  let center = boxCenter.clone();
+  if (circle) {
+    const cand = origin.clone()
+      .addScaledVector(uAxis, circle.u)
+      .addScaledVector(vAxis, circle.v);
+    // Slide along true axleAxis to the exact tire mid-width X plane
+    const tShift = (midX - cand.x) / axleAxis.x;
+    cand.addScaledVector(axleAxis, tShift);
+    if (Math.hypot(cand.y - boxCenter.y, cand.z - boxCenter.z) < 0.06) {
+      center = cand;
+    }
+  } else {
+    // Fallback: direct Y-Z plane circle fit
+    const yArr = new Float64Array(usePts.length);
+    const zArr = new Float64Array(usePts.length);
+    for (let i = 0; i < usePts.length; i++) { yArr[i] = usePts[i].y; zArr[i] = usePts[i].z; }
+    const yz = fitCircle2D(yArr, zArr);
+    if (yz && Math.hypot(yz.u - boxCenter.y, yz.v - boxCenter.z) < 0.06) {
+      center.set(midX, yz.u, yz.v);
+    }
+  }
+
+  return { center, axleAxis };
+}
+
+// --- Real F1 PCU-8D 2026 Steering Wheel Dynamic LCD (512x256 @ ~24Hz) ---
+const pcuLcdCanvas = document.createElement('canvas');
+pcuLcdCanvas.width = 512;
+pcuLcdCanvas.height = 256;
+const pcuLcdCtx = pcuLcdCanvas.getContext('2d');
+let lastLcdDrawMs = 0;
+
+function drawPcu8dLcd(force = false) {
+  if (!carRig.lcdAttached || !carRig.lcdTexture || !pcuLcdCtx) return;
+  const now = performance.now();
+  if (!force && now - lastLcdDrawMs < 41) return; // ~24Hz update rate
+  lastLcdDrawMs = now;
+
+  const ctx = pcuLcdCtx;
+  const W = 512, H = 256;
+
+  // Background OLED panel
+  ctx.fillStyle = '#05070c';
+  ctx.fillRect(0, 0, W, H);
+  ctx.strokeStyle = '#1e293b';
+  ctx.lineWidth = 3;
+  ctx.strokeRect(2, 2, W - 4, H - 4);
+
+  // --- TOP BAR: STR | 15 RPM Shift LEDs (5G, 5R, 5P/B) | DRS ---
+  const activeAero = !!carState.drsOpen;
+  // Left STR box
+  ctx.fillStyle = activeAero ? '#00e676' : '#141a26';
+  ctx.fillRect(10, 10, 68, 34);
+  ctx.strokeStyle = activeAero ? '#69f0ae' : '#2b3548';
+  ctx.lineWidth = 1.5;
+  ctx.strokeRect(10, 10, 68, 34);
+  ctx.font = '900 18px -apple-system, BlinkMacSystemFont, "Inter", sans-serif';
+  ctx.textAlign = 'center';
+  ctx.textBaseline = 'middle';
+  ctx.fillStyle = activeAero ? '#04140b' : '#4b5563';
+  ctx.fillText('STR', 44, 28);
+
+  // Right DRS box
+  ctx.fillStyle = activeAero ? '#00e676' : '#141a26';
+  ctx.fillRect(W - 78, 10, 68, 34);
+  ctx.strokeStyle = activeAero ? '#69f0ae' : '#2b3548';
+  ctx.strokeRect(W - 78, 10, 68, 34);
+  ctx.fillStyle = activeAero ? '#04140b' : '#4b5563';
+  ctx.fillText('DRS', W - 44, 28);
+
+  // 15 RPM LEDs (5 green, 5 red, 5 purple-blue)
+  const rpmNorm = Math.max(0, Math.min(1, carState.rpmNorm || 0));
+  const litCount = Math.round(rpmNorm * 15);
+  const ledStartX = 88;
+  const ledSpan = W - 176;
+  const ledStep = ledSpan / 15;
+  const ledRadius = 8.5;
+  for (let i = 0; i < 15; i++) {
+    const cx = ledStartX + (i + 0.5) * ledStep;
+    const cy = 27;
+    const isLit = i < litCount;
+    const col = i < 5 ? '#22c55e' : (i < 10 ? '#ef4444' : '#a855f7');
+    ctx.beginPath();
+    ctx.arc(cx, cy, ledRadius, 0, Math.PI * 2);
+    ctx.fillStyle = isLit ? col : '#151c28';
+    ctx.fill();
+    ctx.lineWidth = 1.5;
+    ctx.strokeStyle = isLit ? '#ffffff' : '#263144';
+    ctx.stroke();
+  }
+
+  // Divider below top LED bar
+  ctx.strokeStyle = '#1f2937';
+  ctx.lineWidth = 2;
+  ctx.beginPath();
+  ctx.moveTo(10, 52); ctx.lineTo(W - 10, 52);
+  ctx.moveTo(10, 198); ctx.lineTo(W - 10, 198);
+  ctx.stroke();
+
+  // --- CENTER SECTION ---
+  // Left Panel: Speed (KM/H) + Throttle/Brake micro bar
+  ctx.fillStyle = '#0a0f18';
+  ctx.fillRect(10, 58, 166, 134);
+  ctx.strokeStyle = '#1e293b';
+  ctx.lineWidth = 1.5;
+  ctx.strokeRect(10, 58, 166, 134);
+
+  ctx.textAlign = 'left';
+  ctx.font = '800 13px -apple-system, BlinkMacSystemFont, "Inter", sans-serif';
+  ctx.fillStyle = '#64748b';
+  ctx.fillText('SPEED', 20, 74);
+
+  const kmh = Math.round(Math.abs(carState.speed || 0) * 3.6);
+  ctx.textAlign = 'center';
+  ctx.font = '900 56px -apple-system, BlinkMacSystemFont, "Inter", monospace';
+  ctx.fillStyle = '#f8fafc';
+  ctx.fillText(String(kmh), 93, 126);
+
+  ctx.font = '800 14px -apple-system, BlinkMacSystemFont, "Inter", sans-serif';
+  ctx.fillStyle = '#38bdf8';
+  ctx.fillText('KM/H', 93, 166);
+
+  // Live lateral G readout
+  ctx.font = '700 12px monospace';
+  ctx.fillStyle = '#94a3b8';
+  ctx.fillText(Math.abs(carState.latG || 0).toFixed(1) + 'G LAT', 93, 183);
+
+  // Center Panel: Giant High-Contrast Gear (R / N / 1-8)
+  ctx.fillStyle = '#0d1320';
+  ctx.fillRect(184, 58, 144, 134);
+  ctx.strokeStyle = activeAero ? '#00e676' : '#334155';
+  ctx.lineWidth = 2;
+  ctx.strokeRect(184, 58, 144, 134);
+
+  const rawGear = carState.gear;
+  const gearStr = (Math.abs(carState.vx) < 0.05 && !touch.up && !touch.down && carState.lapTime === 0) ? 'N' : String(rawGear || 1);
+  ctx.textAlign = 'center';
+  ctx.textBaseline = 'middle';
+  ctx.font = '900 108px -apple-system, BlinkMacSystemFont, "Inter", sans-serif';
+  ctx.fillStyle = gearStr === 'R' ? '#ff4d4d' : (gearStr === 'N' ? '#38bdf8' : '#fde047');
+  ctx.fillText(gearStr, 256, 129);
+
+  // Right Panel: Live Delta (green negative / red positive) & Lap Time
+  ctx.fillStyle = '#0a0f18';
+  ctx.fillRect(336, 58, 166, 134);
+  ctx.strokeStyle = '#1e293b';
+  ctx.lineWidth = 1.5;
+  ctx.strokeRect(336, 58, 166, 134);
+
+  ctx.textAlign = 'left';
+  ctx.font = '800 13px -apple-system, BlinkMacSystemFont, "Inter", sans-serif';
+  ctx.fillStyle = '#64748b';
+  ctx.fillText('DELTA', 346, 74);
+
+  const deltaDiff = typeof computeProgressDelta === 'function' ? computeProgressDelta(carState.lapTime) : null;
+  let deltaStr = '0.000';
+  let deltaCol = '#cbd5e1';
+  if (deltaDiff !== null) {
+    if (deltaDiff <= 0) {
+      deltaStr = deltaDiff.toFixed(3);
+      deltaCol = '#00e676';
+    } else {
+      deltaStr = '+' + deltaDiff.toFixed(3);
+      deltaCol = '#ff4d4d';
+    }
+  }
+  ctx.textAlign = 'center';
+  ctx.font = '900 32px monospace';
+  ctx.fillStyle = deltaCol;
+  ctx.fillText(deltaStr, 419, 106);
+
+  ctx.strokeStyle = '#1e293b';
+  ctx.beginPath();
+  ctx.moveTo(346, 128); ctx.lineTo(492, 128);
+  ctx.stroke();
+
+  ctx.textAlign = 'left';
+  ctx.font = '800 12px -apple-system, BlinkMacSystemFont, "Inter", sans-serif';
+  ctx.fillStyle = '#64748b';
+  ctx.fillText('LAP TIME', 346, 144);
+
+  ctx.textAlign = 'center';
+  ctx.font = '900 25px monospace';
+  ctx.fillStyle = '#f8fafc';
+  ctx.fillText(formatTime(carState.lapTime), 419, 173);
+
+  // --- BOTTOM TELEMETRY BAR: ERS bar + % | RPM | BBAL 58% | TC | ABS ---
+  const ersVal = Math.max(0, Math.min(100, Math.round(typeof f125Ers === 'number' ? f125Ers : 100)));
+  ctx.textAlign = 'left';
+  ctx.font = '900 14px -apple-system, BlinkMacSystemFont, "Inter", sans-serif';
+  ctx.fillStyle = '#facc15';
+  ctx.fillText('ERS', 12, 214);
+  ctx.textAlign = 'right';
+  ctx.fillText(ersVal + '%', 184, 214);
+
+  ctx.fillStyle = '#161e2e';
+  ctx.fillRect(12, 226, 172, 18);
+  ctx.fillStyle = ersVal > 25 ? '#facc15' : '#ef4444';
+  ctx.fillRect(12, 226, Math.round(172 * (ersVal / 100)), 18);
+  ctx.strokeStyle = '#334155';
+  ctx.lineWidth = 1;
+  ctx.strokeRect(12, 226, 172, 18);
+
+  // RPM numeric readout
+  ctx.textAlign = 'center';
+  ctx.font = '800 11px -apple-system, BlinkMacSystemFont, "Inter", sans-serif';
+  ctx.fillStyle = '#64748b';
+  ctx.fillText('RPM', 240, 213);
+  ctx.font = '900 22px monospace';
+  ctx.fillStyle = '#f8fafc';
+  ctx.fillText(String(carState.rpm || 5600), 240, 236);
+
+  // BBAL 58%
+  ctx.fillStyle = '#111827';
+  ctx.fillRect(298, 206, 94, 38);
+  ctx.strokeStyle = '#334155';
+  ctx.strokeRect(298, 206, 94, 38);
+  ctx.font = '800 11px -apple-system, BlinkMacSystemFont, "Inter", sans-serif';
+  ctx.fillStyle = '#94a3b8';
+  ctx.fillText('BBAL', 345, 217);
+  ctx.font = '900 17px monospace';
+  ctx.fillStyle = '#38bdf8';
+  ctx.fillText('58%', 345, 234);
+
+  // TC status pill
+  const tcOn = !!tcEnabled;
+  ctx.fillStyle = carState.tcActive ? '#f59e0b' : (tcOn ? '#064e3b' : '#141a26');
+  ctx.fillRect(400, 206, 46, 38);
+  ctx.strokeStyle = tcOn ? '#00e676' : '#334155';
+  ctx.strokeRect(400, 206, 46, 38);
+  ctx.font = '900 15px -apple-system, BlinkMacSystemFont, "Inter", sans-serif';
+  ctx.fillStyle = carState.tcActive ? '#05070c' : (tcOn ? '#00e676' : '#4b5563');
+  ctx.fillText('TC', 423, 226);
+
+  // ABS status pill
+  const absOn = !!absEnabled;
+  ctx.fillStyle = carState.absActive ? '#ef4444' : (absOn ? '#064e3b' : '#141a26');
+  ctx.fillRect(454, 206, 48, 38);
+  ctx.strokeStyle = absOn ? '#00e676' : '#334155';
+  ctx.strokeRect(454, 206, 48, 38);
+  ctx.fillStyle = carState.absActive ? '#ffffff' : (absOn ? '#00e676' : '#4b5563');
+  ctx.fillText('ABS', 478, 226);
+
+  carRig.lcdTexture.needsUpdate = true;
+}
+
+function buildTransformedSubGeometry(srcGeom, mw, pivotOrigin, triList, postRotMat = null) {
   const posAttr = srcGeom.attributes.position;
   const normAttr = srcGeom.attributes.normal || null;
   const tanAttr = srcGeom.attributes.tangent || null;
   const srcIdx = srcGeom.index;
   const flipWinding = mw.determinant() < 0;
   const normalMat = new THREE.Matrix3().getNormalMatrix(mw);
+  const postNormalMat = postRotMat ? new THREE.Matrix3().setFromMatrix4(postRotMat) : null;
 
   const extraAttrs = [];
   for (const key of Object.keys(srcGeom.attributes)) {
@@ -1628,18 +2167,23 @@ function buildTransformedSubGeometry(srcGeom, mw, pivotOrigin, triList) {
   for (let i = 0; i < vCount; i++) {
     const si = srcVerts[i];
     tmpV.set(posAttr.getX(si), posAttr.getY(si), posAttr.getZ(si)).applyMatrix4(mw).sub(pivotOrigin);
+    if (postRotMat) tmpV.applyMatrix4(postRotMat);
     newPos[i * 3] = tmpV.x;
     newPos[i * 3 + 1] = tmpV.y;
     newPos[i * 3 + 2] = tmpV.z;
 
     if (normAttr) {
-      tmpV.set(normAttr.getX(si), normAttr.getY(si), normAttr.getZ(si)).applyMatrix3(normalMat).normalize();
+      tmpV.set(normAttr.getX(si), normAttr.getY(si), normAttr.getZ(si)).applyMatrix3(normalMat);
+      if (postNormalMat) tmpV.applyMatrix3(postNormalMat);
+      tmpV.normalize();
       newNorm[i * 3] = tmpV.x;
       newNorm[i * 3 + 1] = tmpV.y;
       newNorm[i * 3 + 2] = tmpV.z;
     }
     if (tanAttr) {
-      tmpV.set(tanAttr.getX(si), tanAttr.getY(si), tanAttr.getZ(si)).applyMatrix3(normalMat).normalize();
+      tmpV.set(tanAttr.getX(si), tanAttr.getY(si), tanAttr.getZ(si)).applyMatrix3(normalMat);
+      if (postNormalMat) tmpV.applyMatrix3(postNormalMat);
+      tmpV.normalize();
       newTan[i * 4] = tmpV.x;
       newTan[i * 4 + 1] = tmpV.y;
       newTan[i * 4 + 2] = tmpV.z;
@@ -1671,29 +2215,65 @@ function buildTransformedSubGeometry(srcGeom, mw, pivotOrigin, triList) {
 
 function updateCarRigVisuals(dt) {
   if (dt > 0) {
-    carRig.wheelSpin += (carState.vx / 0.36) * dt;
+    carRig.wheelSpin += (carState.vx / 0.35) * dt;
   }
+  const squatOffset = carState.aeroSquat || 0;
   const wheels = carRig.wheels;
   for (const q of ['FL', 'FR', 'RL', 'RR']) {
     const w = wheels[q];
     if (!w) continue;
-    w.spinPivot.rotation.x = carRig.wheelSpin;
+    w.spinPivot.quaternion.setFromAxisAngle(w.axleAxis, carRig.wheelSpin);
     if (w.steerPivot) {
       w.steerPivot.rotation.y = carState.steerAngle;
+      w.steerPivot.position.y = w.axle.y + squatOffset;
+    } else {
+      w.spinPivot.position.y = w.axle.y + squatOffset;
+      if (w.staticGroup) w.staticGroup.position.y = w.axle.y + squatOffset;
     }
   }
   if (carRig.steeringWheel) {
-    // From driver viewpoint (+Z forward, +X left, +Y up), negative Z rotation steers top to the left (+X)
-    carRig.steeringWheel.rotation.z = -Math.max(-2.1, Math.min(2.1, carState.steerAngle * 5.2));
+    // Max steering wheel lock +-75 deg (+-1.31 rad) around +18 deg inclined steering column (swMount)
+    carRig.steeringWheel.rotation.z = -Math.max(-1.31, Math.min(1.31, carState.steerAngle * 4.2));
   }
+
+  // 2026 Active Aero: ~0.18s smooth opening (+28 deg rear DRS flap, +14 deg front aero flaps), crisp close
+  const targetAero = carState.drsOpen ? 1.0 : 0.0;
+  if (dt > 0) {
+    const rate = targetAero > carRig.aeroOpenFrac ? (1.0 / 0.18) : (1.0 / 0.11);
+    const diff = targetAero - carRig.aeroOpenFrac;
+    carRig.aeroOpenFrac += Math.sign(diff) * Math.min(Math.abs(diff), rate * dt);
+  } else {
+    carRig.aeroOpenFrac = targetAero;
+  }
+  carRig.rearDrsAngle = carRig.aeroOpenFrac * REAR_DRS_MAX_RAD;
+  carRig.frontAeroAngle = carRig.aeroOpenFrac * FRONT_AERO_MAX_RAD;
+  if (carRig.rearDrsPivot) carRig.rearDrsPivot.rotation.x = -carRig.rearDrsAngle;
+  if (carRig.frontAeroPivot) carRig.frontAeroPivot.rotation.x = -carRig.frontAeroAngle;
+
+  drawPcu8dLcd(false);
 }
 
 function loadSelectedCar(carInfo) {
   if (activeCarId === carInfo.id && carBodyGroup.children.length > 0) return Promise.resolve();
   return new Promise((resolve, reject) => {
-    setLoader(true, `載入 ${carInfo.name} ...`, 5, '正在讀取高畫質 2048px 賽車並拆分四輪與方向盤轉軸');
+    setLoader(true, `載入 ${carInfo.name} ...`, 5, '正在讀取高畫質 2048px 賽車並建構四輪輪軸、主動空力與方向盤螢幕');
     disposeGroup(carBodyGroup);
-    carRig = { wheels: {}, steeringWheel: null, wheelSpin: 0, swMeshCount: 0 };
+    carRig = {
+      wheels: {},
+      steeringWheel: null,
+      swMount: null,
+      rearDrsPivot: null,
+      frontAeroPivot: null,
+      rearDrsAngle: 0,
+      frontAeroAngle: 0,
+      aeroOpenFrac: 0,
+      rearDrsTris: 0,
+      frontAeroTris: 0,
+      lcdAttached: false,
+      lcdTexture: null,
+      wheelSpin: 0,
+      swMeshCount: 0
+    };
 
     gltfLoader.load(
       carInfo.file,
@@ -1775,8 +2355,9 @@ function loadSelectedCar(carInfo) {
         const yShift = -(seatBaseY + 0.002);
         model.position.y += yShift;
         model.updateMatrixWorld(true);
+        const seatedBox = new THREE.Box3().setFromObject(model);
 
-        // --- Split 4 independent wheel pivots (FL / FR / RL / RR) ---
+        // --- 1. Split 4 independent wheel pivots with Circle-Fit centers & PCA camber/toe axles ---
         const allMeshes = [];
         model.traverse((obj) => {
           if (obj.isMesh && obj.geometry && obj.geometry.attributes.position) allMeshes.push(obj);
@@ -1787,13 +2368,20 @@ function loadSelectedCar(carInfo) {
         for (const obj of allMeshes) {
           const mName = getObjMatName(obj);
           if (!/steering/i.test(mName) && WHEEL_MAT_RE.test(mName)) {
-            wheelMeshes.push({ obj, mName, isTire: TIRE_MAT_RE.test(mName) });
+            wheelMeshes.push({
+              obj,
+              mName,
+              isTire: TIRE_MAT_RE.test(mName),
+              isSidewall: SIDEWALL_MAT_RE.test(mName)
+            });
           } else {
             nonWheelMeshes.push({ obj, mName });
           }
         }
 
         const QUADS = ['FL', 'FR', 'RL', 'RR'];
+        const sidewallPts = { FL: [], FR: [], RL: [], RR: [] };
+        const tirePts = { FL: [], FR: [], RL: [], RR: [] };
         const tireBoxes = { FL: new THREE.Box3(), FR: new THREE.Box3(), RL: new THREE.Box3(), RR: new THREE.Box3() };
         const wheelBoxes = { FL: new THREE.Box3(), FR: new THREE.Box3(), RL: new THREE.Box3(), RR: new THREE.Box3() };
         const meshQuadTris = [];
@@ -1806,6 +2394,16 @@ function loadSelectedCar(carInfo) {
           const triCount = idx ? ((idx.count / 3) | 0) : ((pos.count / 3) | 0);
           const mw = wm.obj.matrixWorld;
           const buckets = { FL: [], FR: [], RL: [], RR: [] };
+
+          if (wm.isTire) {
+            for (let i = 0; i < pos.count; i++) {
+              v0.fromBufferAttribute(pos, i).applyMatrix4(mw);
+              const q = (v0.z >= 0 ? 'F' : 'R') + (v0.x >= 0 ? 'L' : 'R');
+              const pt = { x: v0.x, y: v0.y, z: v0.z };
+              tirePts[q].push(pt);
+              if (wm.isSidewall) sidewallPts[q].push(pt);
+            }
+          }
 
           for (let t = 0; t < triCount; t++) {
             const b = t * 3;
@@ -1829,13 +2427,16 @@ function loadSelectedCar(carInfo) {
         for (const q of QUADS) {
           const tb = !tireBoxes[q].isEmpty() ? tireBoxes[q] : wheelBoxes[q];
           if (tb.isEmpty()) continue;
-          const c = new THREE.Vector3();
-          tb.getCenter(c);
+          const ptsForFit = sidewallPts[q].length >= 24 ? sidewallPts[q] : tirePts[q];
+          const isLeft = q[1] === 'L';
+          const fit = computeWheelCenterAndAxis(ptsForFit, tb, isLeft);
+          const c = fit.center;
           axleCenters[q] = c;
 
           const spinPivot = new THREE.Group();
           spinPivot.name = `wheel_spin_${q}`;
           let steerPivot = null;
+          let staticGroup = null;
           if (q === 'FL' || q === 'FR') {
             steerPivot = new THREE.Group();
             steerPivot.name = `wheel_steer_${q}`;
@@ -1845,30 +2446,91 @@ function loadSelectedCar(carInfo) {
           } else {
             spinPivot.position.copy(c);
             carBodyGroup.add(spinPivot);
+            staticGroup = new THREE.Group();
+            staticGroup.name = `wheel_static_${q}`;
+            staticGroup.position.copy(c);
+            carBodyGroup.add(staticGroup);
           }
-          carRig.wheels[q] = { steerPivot, spinPivot, axle: c.clone(), parts: 0 };
+          carRig.wheels[q] = {
+            steerPivot,
+            spinPivot,
+            staticGroup,
+            axle: c.clone(),
+            axleAxis: fit.axleAxis.clone(),
+            parts: 0,
+            staticParts: 0
+          };
+        }
+
+        const relV = new THREE.Vector3();
+        function perpDistToAxle(pt, center, axis) {
+          relV.subVectors(pt, center);
+          const proj = relV.dot(axis);
+          relV.addScaledVector(axis, -proj);
+          return relV.length();
         }
 
         for (const item of meshQuadTris) {
           const orig = item.wm.obj;
           const geom = orig.geometry;
+          const pos = geom.attributes.position;
+          const idx = geom.index;
           const mw = orig.matrixWorld;
           for (const q of QUADS) {
             const tris = item.buckets[q];
             if (!tris.length || !carRig.wheels[q]) continue;
-            const subGeom = buildTransformedSubGeometry(geom, mw, axleCenters[q], tris);
-            const subMesh = new THREE.Mesh(subGeom, orig.material);
-            subMesh.name = `${orig.name}_${q}`;
-            subMesh.castShadow = true;
-            subMesh.receiveShadow = true;
-            carRig.wheels[q].spinPivot.add(subMesh);
-            carRig.wheels[q].parts++;
+            const wObj = carRig.wheels[q];
+            let spinTris = tris;
+            let staticTris = [];
+
+            // Guard against stationary brake ducts / eyebrows (> 0.37m radius) in wheel_hub / discs
+            if (!item.wm.isTire) {
+              spinTris = [];
+              const c = axleCenters[q];
+              const ax = wObj.axleAxis;
+              for (let ti = 0; ti < tris.length; ti++) {
+                const t = tris[ti];
+                const b = t * 3;
+                const i0 = idx ? idx.getX(b) : b;
+                const i1 = idx ? idx.getX(b + 1) : b + 1;
+                const i2 = idx ? idx.getX(b + 2) : b + 2;
+                v0.fromBufferAttribute(pos, i0).applyMatrix4(mw);
+                v1.fromBufferAttribute(pos, i1).applyMatrix4(mw);
+                v2.fromBufferAttribute(pos, i2).applyMatrix4(mw);
+                const maxR = Math.max(
+                  perpDistToAxle(v0, c, ax),
+                  perpDistToAxle(v1, c, ax),
+                  perpDistToAxle(v2, c, ax)
+                );
+                if (maxR > 0.37) staticTris.push(t);
+                else spinTris.push(t);
+              }
+            }
+
+            if (spinTris.length > 0) {
+              const subGeom = buildTransformedSubGeometry(geom, mw, axleCenters[q], spinTris);
+              const subMesh = new THREE.Mesh(subGeom, orig.material);
+              subMesh.name = `${orig.name}_${q}`;
+              subMesh.castShadow = true;
+              subMesh.receiveShadow = true;
+              wObj.spinPivot.add(subMesh);
+              wObj.parts++;
+            }
+            if (staticTris.length > 0) {
+              const stGeom = buildTransformedSubGeometry(geom, mw, axleCenters[q], staticTris);
+              const stMesh = new THREE.Mesh(stGeom, orig.material);
+              stMesh.name = `${orig.name}_${q}_static`;
+              stMesh.castShadow = true;
+              stMesh.receiveShadow = true;
+              (wObj.steerPivot || wObj.staticGroup).add(stMesh);
+              wObj.staticParts++;
+            }
           }
           if (orig.parent) orig.parent.remove(orig);
           geom.dispose();
         }
 
-        // --- Extract Steering Wheel + companion LCD/LED/decals into centered Pivot ---
+        // --- 2. Extract Steering Wheel (+18 deg swMount + local Z swPivot) & Attach Live PCU-8D LCD ---
         const swPrimary = [];
         const swBox = new THREE.Box3();
         for (const item of nonWheelMeshes) {
@@ -1877,14 +2539,16 @@ function loadSelectedCar(carInfo) {
             swBox.expandByObject(item.obj);
           }
         }
+        const swSet = new Set();
         let swPivotOrigin = null;
+        let lcdClearBox = null;
         if (!swBox.isEmpty()) {
-          const swSearchBox = swBox.clone().expandByScalar(0.018);
-          const swSet = new Set(swPrimary.map((x) => x.obj));
+          const swSearchBox = swBox.clone().expandByScalar(0.022);
+          for (const x of swPrimary) swSet.add(x.obj);
           for (const item of nonWheelMeshes) {
             if (swSet.has(item.obj) || SW_EXCLUDE_RE.test(item.mName)) continue;
             const mb = new THREE.Box3().setFromObject(item.obj);
-            if (!mb.isEmpty() && swSearchBox.containsBox(mb)) {
+            if (!mb.isEmpty() && (swSearchBox.containsBox(mb) || /lcd/i.test(item.mName))) {
               swSet.add(item.obj);
             }
           }
@@ -1893,20 +2557,57 @@ function loadSelectedCar(carInfo) {
             (swBox.min.y + swBox.max.y) * 0.5,
             (swBox.min.z + swBox.max.z) * 0.5
           );
+          const swMount = new THREE.Group();
+          swMount.name = 'steering_wheel_mount';
+          swMount.position.copy(swPivotOrigin);
+          swMount.rotation.x = SW_MOUNT_TILT_RAD; // Align local Z with steering column (+18 deg)
+          carBodyGroup.add(swMount);
+
           const swPivot = new THREE.Group();
           swPivot.name = 'steering_wheel_pivot';
-          swPivot.position.copy(swPivotOrigin);
-          carBodyGroup.add(swPivot);
+          swMount.add(swPivot);
+
+          const invSwRot = new THREE.Matrix4().makeRotationX(-SW_MOUNT_TILT_RAD);
+          const invSwNormMat = new THREE.Matrix3().setFromMatrix4(invSwRot);
+
+          const lcdWorldBox = new THREE.Box3();
+          const lcdAvgNormal = new THREE.Vector3();
+          let foundLcdMesh = false;
+          const e1 = new THREE.Vector3(), e2 = new THREE.Vector3(), fn = new THREE.Vector3();
 
           for (const orig of swSet) {
+            const mName = getObjMatName(orig);
+            const isLcd = /lcd/i.test(mName);
             const geom = orig.geometry;
             const idx = geom.index;
             const pos = geom.attributes.position;
             const triCount = idx ? ((idx.count / 3) | 0) : ((pos.count / 3) | 0);
             const allTris = new Array(triCount);
             for (let t = 0; t < triCount; t++) allTris[t] = t;
-            const bakedGeom = buildTransformedSubGeometry(geom, orig.matrixWorld, swPivotOrigin, allTris);
-            const bakedMesh = new THREE.Mesh(bakedGeom, orig.material);
+
+            if (isLcd) {
+              foundLcdMesh = true;
+              const mw = orig.matrixWorld;
+              for (let t = 0; t < triCount; t++) {
+                const b = t * 3;
+                const i0 = idx ? idx.getX(b) : b;
+                const i1 = idx ? idx.getX(b + 1) : b + 1;
+                const i2 = idx ? idx.getX(b + 2) : b + 2;
+                v0.fromBufferAttribute(pos, i0).applyMatrix4(mw);
+                v1.fromBufferAttribute(pos, i1).applyMatrix4(mw);
+                v2.fromBufferAttribute(pos, i2).applyMatrix4(mw);
+                lcdWorldBox.expandByPoint(v0).expandByPoint(v1).expandByPoint(v2);
+                e1.subVectors(v1, v0); e2.subVectors(v2, v0);
+                fn.crossVectors(e1, e2);
+                lcdAvgNormal.add(fn);
+              }
+            }
+
+            const bakedGeom = buildTransformedSubGeometry(geom, orig.matrixWorld, swPivotOrigin, allTris, invSwRot);
+            const useMat = isLcd
+              ? new THREE.MeshStandardMaterial({ color: 0x05070b, roughness: 0.45, metalness: 0.1 })
+              : orig.material;
+            const bakedMesh = new THREE.Mesh(bakedGeom, useMat);
             bakedMesh.name = `${orig.name}_sw`;
             bakedMesh.castShadow = true;
             bakedMesh.receiveShadow = true;
@@ -1914,8 +2615,271 @@ function loadSelectedCar(carInfo) {
             if (orig.parent) orig.parent.remove(orig);
             geom.dispose();
           }
+
+          // Attach crisp driver-facing 512x256 PCU-8D CanvasTexture screen plane (+0.0015m toward -Z)
+          if (foundLcdMesh && !lcdWorldBox.isEmpty()) {
+            const lcdCtr = new THREE.Vector3();
+            const lcdSize = new THREE.Vector3();
+            lcdWorldBox.getCenter(lcdCtr);
+            lcdWorldBox.getSize(lcdSize);
+            if (lcdAvgNormal.lengthSq() < 1e-8) lcdAvgNormal.set(0, 0, -1);
+            else lcdAvgNormal.normalize();
+            if (lcdAvgNormal.z > 0) lcdAvgNormal.negate(); // Always face driver (-Z)
+
+            const fwdDir = lcdAvgNormal.clone().negate(); // +Z into screen
+            const dirRight = new THREE.Vector3().crossVectors(fwdDir, new THREE.Vector3(0, 1, 0)).normalize(); // -X = driver right
+            const dirUp = new THREE.Vector3().crossVectors(dirRight, fwdDir).normalize(); // +Y = driver up
+            const halfW = Math.max(0.032, lcdSize.x * 0.485);
+            const halfH = Math.max(0.018, lcdSize.y * 0.485);
+            const planeOrigin = new THREE.Vector3(lcdCtr.x, lcdCtr.y, lcdWorldBox.min.z).addScaledVector(lcdAvgNormal, 0.0015);
+            lcdClearBox = {
+              minX: lcdCtr.x - halfW * 0.94,
+              maxX: lcdCtr.x + halfW * 0.94,
+              minY: lcdCtr.y - halfH * 0.94,
+              maxY: lcdCtr.y + halfH * 0.94,
+              minZ: lcdWorldBox.min.z - 0.042,
+              maxZ: lcdWorldBox.min.z + 0.006
+            };
+
+            const corners = [
+              planeOrigin.clone().addScaledVector(dirRight, -halfW).addScaledVector(dirUp, -halfH), // BL (u=0,v=0)
+              planeOrigin.clone().addScaledVector(dirRight,  halfW).addScaledVector(dirUp, -halfH), // BR (u=1,v=0)
+              planeOrigin.clone().addScaledVector(dirRight,  halfW).addScaledVector(dirUp,  halfH), // TR (u=1,v=1)
+              planeOrigin.clone().addScaledVector(dirRight, -halfW).addScaledVector(dirUp,  halfH)  // TL (u=0,v=1)
+            ];
+            const quadPos = new Float32Array(12);
+            const quadNorm = new Float32Array(12);
+            const localN = lcdAvgNormal.clone().applyMatrix3(invSwNormMat).normalize();
+            for (let ci = 0; ci < 4; ci++) {
+              corners[ci].sub(swPivotOrigin).applyMatrix4(invSwRot);
+              quadPos[ci * 3] = corners[ci].x;
+              quadPos[ci * 3 + 1] = corners[ci].y;
+              quadPos[ci * 3 + 2] = corners[ci].z;
+              quadNorm[ci * 3] = localN.x;
+              quadNorm[ci * 3 + 1] = localN.y;
+              quadNorm[ci * 3 + 2] = localN.z;
+            }
+            const quadUv = new Float32Array([0, 0, 1, 0, 1, 1, 0, 1]);
+            const quadGeom = new THREE.BufferGeometry();
+            quadGeom.setAttribute('position', new THREE.BufferAttribute(quadPos, 3));
+            quadGeom.setAttribute('normal', new THREE.BufferAttribute(quadNorm, 3));
+            quadGeom.setAttribute('uv', new THREE.BufferAttribute(quadUv, 2));
+            quadGeom.setIndex([0, 1, 2, 0, 2, 3]);
+
+            const lcdTex = new THREE.CanvasTexture(pcuLcdCanvas);
+            lcdTex.colorSpace = THREE.SRGBColorSpace;
+            lcdTex.generateMipmaps = false;
+            lcdTex.minFilter = THREE.LinearFilter;
+            lcdTex.magFilter = THREE.LinearFilter;
+            lcdTex.anisotropy = maxAnisotropy;
+
+            const lcdMat = new THREE.MeshStandardMaterial({
+              map: lcdTex,
+              emissive: new THREE.Color(0xffffff),
+              emissiveMap: lcdTex,
+              emissiveIntensity: 1.05,
+              roughness: 0.16,
+              metalness: 0.04,
+              toneMapped: false
+            });
+            const lcdScreen = new THREE.Mesh(quadGeom, lcdMat);
+            lcdScreen.name = 'pcu8d_live_lcd';
+            lcdScreen.castShadow = false;
+            lcdScreen.receiveShadow = false;
+            swPivot.add(lcdScreen);
+
+            carRig.lcdTexture = lcdTex;
+            carRig.lcdAttached = true;
+          }
+
+          carRig.swMount = swMount;
           carRig.steeringWheel = swPivot;
           carRig.swMeshCount = swSet.size;
+        }
+
+        // --- 3. Extract 2026 Active Aero: Rear Wing Upper DRS Flap & Front Wing Upper Active Flaps ---
+        const aeroBodyMeshes = nonWheelMeshes.filter((item) => !swSet.has(item.obj));
+        let rwEndplateX = 0, rwCenterTopY = -Infinity, rwCenterRearZ = Infinity;
+        let fwBladeMinY = Infinity, fwBladeMaxY = -Infinity, fwBladeMinZ = Infinity, fwBladeMaxZ = -Infinity;
+        const ae1 = new THREE.Vector3(), ae2 = new THREE.Vector3(), afn = new THREE.Vector3();
+
+        for (const item of aeroBodyMeshes) {
+          if (/rear_light|glass|mirror|cinture/i.test(item.mName)) continue;
+          const geom = item.obj.geometry;
+          const pos = geom.attributes.position;
+          const idx = geom.index;
+          const triCount = idx ? ((idx.count / 3) | 0) : ((pos.count / 3) | 0);
+          const mw = item.obj.matrixWorld;
+          for (let t = 0; t < triCount; t++) {
+            const b = t * 3;
+            const i0 = idx ? idx.getX(b) : b;
+            const i1 = idx ? idx.getX(b + 1) : b + 1;
+            const i2 = idx ? idx.getX(b + 2) : b + 2;
+            v0.fromBufferAttribute(pos, i0).applyMatrix4(mw);
+            v1.fromBufferAttribute(pos, i1).applyMatrix4(mw);
+            v2.fromBufferAttribute(pos, i2).applyMatrix4(mw);
+            const cx = (v0.x + v1.x + v2.x) / 3;
+            const cy = (v0.y + v1.y + v2.y) / 3;
+            const cz = (v0.z + v1.z + v2.z) / 3;
+            const ax = Math.abs(cx);
+
+            if (cz < seatedBox.min.z + 0.42 && cy > 0.76 && ax < 0.65) {
+              if (ax > rwEndplateX) rwEndplateX = ax;
+              if (ax > 0.12 && ax < 0.42) {
+                if (cy > rwCenterTopY) rwCenterTopY = cy;
+                if (cz < rwCenterRearZ) rwCenterRearZ = cz;
+              }
+            }
+            if (cz > 1.90 && cy < 0.42 && ax >= 0.22 && ax <= 0.68) {
+              ae1.subVectors(v1, v0); ae2.subVectors(v2, v0); afn.crossVectors(ae1, ae2);
+              const nLen = afn.length();
+              if (nLen > 1e-8 && Math.abs(afn.x) / nLen < 0.68) {
+                if (cy < fwBladeMinY) fwBladeMinY = cy;
+                if (cy > fwBladeMaxY) fwBladeMaxY = cy;
+                if (cz < fwBladeMinZ) fwBladeMinZ = cz;
+                if (cz > fwBladeMaxZ) fwBladeMaxZ = cz;
+              }
+            }
+          }
+        }
+
+        const rearDrsBox = new THREE.Box3();
+        const frontAeroBox = new THREE.Box3();
+        const aeroSplits = [];
+        const hasRwBounds = isFinite(rwCenterTopY) && isFinite(rwCenterRearZ) && rwEndplateX > 0.45;
+        const hasFwBounds = isFinite(fwBladeMinY) && isFinite(fwBladeMaxY) && (fwBladeMaxZ - fwBladeMinZ) > 0.12;
+        const rwMaxAbsX = rwEndplateX - 0.048;
+        const rwEndplateGuardX = rwEndplateX - 0.115;
+        const rwFlapMinY = rwCenterTopY - 0.080;
+        const rwFlapMaxZ = rwCenterRearZ + 0.118;
+        const fwFlapMinY = fwBladeMinY + (fwBladeMaxY - fwBladeMinY) * 0.40;
+        const fwFlapMaxZ = fwBladeMinZ + (fwBladeMaxZ - fwBladeMinZ) * 0.62;
+
+        for (const item of aeroBodyMeshes) {
+          if (/rear_light|glass|mirror|cinture/i.test(item.mName)) continue;
+          const isGenericShaft = /generics/i.test(item.mName);
+          const geom = item.obj.geometry;
+          const pos = geom.attributes.position;
+          const idx = geom.index;
+          const triCount = idx ? ((idx.count / 3) | 0) : ((pos.count / 3) | 0);
+          const mw = item.obj.matrixWorld;
+          const rTris = [], fTris = [], kTris = [];
+          let strippedLcdProtrusion = false;
+
+          for (let t = 0; t < triCount; t++) {
+            const b = t * 3;
+            const i0 = idx ? idx.getX(b) : b;
+            const i1 = idx ? idx.getX(b + 1) : b + 1;
+            const i2 = idx ? idx.getX(b + 2) : b + 2;
+            v0.fromBufferAttribute(pos, i0).applyMatrix4(mw);
+            v1.fromBufferAttribute(pos, i1).applyMatrix4(mw);
+            v2.fromBufferAttribute(pos, i2).applyMatrix4(mw);
+            const cx = (v0.x + v1.x + v2.x) / 3;
+            const cy = (v0.y + v1.y + v2.y) / 3;
+            const cz = (v0.z + v1.z + v2.z) / 3;
+            const ax = Math.abs(cx);
+
+            // Drop stray chassis steering-column boss protruding through the PCU-8D LCD (e.g. W17 generics.007)
+            if (isGenericShaft && lcdClearBox &&
+                cx >= lcdClearBox.minX && cx <= lcdClearBox.maxX &&
+                cy >= lcdClearBox.minY && cy <= lcdClearBox.maxY) {
+              const triMinZ = v0.z < v1.z ? (v0.z < v2.z ? v0.z : v2.z) : (v1.z < v2.z ? v1.z : v2.z);
+              const triMaxZ = v0.z > v1.z ? (v0.z > v2.z ? v0.z : v2.z) : (v1.z > v2.z ? v1.z : v2.z);
+              if (triMinZ <= lcdClearBox.maxZ && triMaxZ >= lcdClearBox.minZ) {
+                strippedLcdProtrusion = true;
+                continue;
+              }
+            }
+
+            let assigned = 0;
+            if (hasRwBounds && ax <= rwMaxAbsX && cy >= rwFlapMinY && cy <= rwCenterTopY + 0.030 && cz >= rwCenterRearZ - 0.025 && cz <= rwFlapMaxZ) {
+              // Exclude vertical endplate inner wall faces and center DRS actuator pod
+              ae1.subVectors(v1, v0); ae2.subVectors(v2, v0); afn.crossVectors(ae1, ae2);
+              const nLen = afn.length();
+              const absNx = nLen > 1e-8 ? Math.abs(afn.x) / nLen : 0;
+              const isEndplateWall = ax > rwEndplateGuardX && absNx > 0.62;
+              const isCenterPod = ax < 0.045 && cz > rwCenterRearZ + 0.095;
+              if (!isEndplateWall && !isCenterPod) {
+                rTris.push(t);
+                rearDrsBox.expandByPoint(v0).expandByPoint(v1).expandByPoint(v2);
+                assigned = 1;
+              }
+            }
+            if (!assigned && hasFwBounds && ax >= 0.175 && ax <= 0.755 && cy >= fwFlapMinY && cy <= fwBladeMaxY + 0.025 && cz >= fwBladeMinZ - 0.015 && cz <= fwFlapMaxZ) {
+              ae1.subVectors(v1, v0); ae2.subVectors(v2, v0); afn.crossVectors(ae1, ae2);
+              const nLen = afn.length();
+              const absNx = nLen > 1e-8 ? Math.abs(afn.x) / nLen : 0;
+              if (absNx < 0.68) {
+                fTris.push(t);
+                frontAeroBox.expandByPoint(v0).expandByPoint(v1).expandByPoint(v2);
+                assigned = 2;
+              }
+            }
+            if (!assigned) kTris.push(t);
+          }
+
+          if (rTris.length > 0 || fTris.length > 0 || strippedLcdProtrusion) {
+            aeroSplits.push({ obj: item.obj, rTris, fTris, kTris });
+          }
+        }
+
+        let rearDrsOrigin = null;
+        if (!rearDrsBox.isEmpty()) {
+          // Rear DRS hinge at upper trailing edge of the flap so leading edge lifts open cleanly
+          rearDrsOrigin = new THREE.Vector3(0, rearDrsBox.max.y - 0.006, rearDrsBox.min.z + 0.006);
+          const rearDrsPivot = new THREE.Group();
+          rearDrsPivot.name = 'rear_drs_pivot';
+          rearDrsPivot.position.copy(rearDrsOrigin);
+          carBodyGroup.add(rearDrsPivot);
+          carRig.rearDrsPivot = rearDrsPivot;
+        }
+
+        let frontAeroOrigin = null;
+        if (!frontAeroBox.isEmpty()) {
+          // 2026 Front Active Aero hinge at front-lower edge of upper flaps so trailing edge flattens down
+          frontAeroOrigin = new THREE.Vector3(0, frontAeroBox.min.y + 0.010, frontAeroBox.max.z - 0.020);
+          const frontAeroPivot = new THREE.Group();
+          frontAeroPivot.name = 'front_aero_pivot';
+          frontAeroPivot.position.copy(frontAeroOrigin);
+          carBodyGroup.add(frontAeroPivot);
+          carRig.frontAeroPivot = frontAeroPivot;
+        }
+
+        for (const sp of aeroSplits) {
+          const orig = sp.obj;
+          const geom = orig.geometry;
+          const mw = orig.matrixWorld;
+          if (sp.rTris.length > 0 && carRig.rearDrsPivot) {
+            const subG = buildTransformedSubGeometry(geom, mw, rearDrsOrigin, sp.rTris);
+            const subM = new THREE.Mesh(subG, orig.material);
+            subM.name = `${orig.name}_rear_drs`;
+            subM.castShadow = true;
+            subM.receiveShadow = true;
+            carRig.rearDrsPivot.add(subM);
+            carRig.rearDrsTris += sp.rTris.length;
+          }
+          if (sp.fTris.length > 0 && carRig.frontAeroPivot) {
+            const subG = buildTransformedSubGeometry(geom, mw, frontAeroOrigin, sp.fTris);
+            const subM = new THREE.Mesh(subG, orig.material);
+            subM.name = `${orig.name}_front_aero`;
+            subM.castShadow = true;
+            subM.receiveShadow = true;
+            carRig.frontAeroPivot.add(subM);
+            carRig.frontAeroTris += sp.fTris.length;
+          }
+          // Rebuild source mesh index buffer with only the remaining fixed triangles
+          const srcIdx = geom.index;
+          const keepIndices = new Uint32Array(sp.kTris.length * 3);
+          for (let ki = 0; ki < sp.kTris.length; ki++) {
+            const b = sp.kTris[ki] * 3;
+            const o = ki * 3;
+            keepIndices[o] = srcIdx ? srcIdx.getX(b) : b;
+            keepIndices[o + 1] = srcIdx ? srcIdx.getX(b + 1) : b + 1;
+            keepIndices[o + 2] = srcIdx ? srcIdx.getX(b + 2) : b + 2;
+          }
+          geom.setIndex(new THREE.BufferAttribute(keepIndices, 1));
+          geom.computeBoundingBox();
+          geom.computeBoundingSphere();
         }
 
         carMetrics = {
@@ -1934,19 +2898,32 @@ function loadSelectedCar(carInfo) {
               x: +axleCenters[q].x.toFixed(3),
               y: +axleCenters[q].y.toFixed(3),
               z: +axleCenters[q].z.toFixed(3),
-              parts: carRig.wheels[q].parts
+              axis: [
+                +carRig.wheels[q].axleAxis.x.toFixed(5),
+                +carRig.wheels[q].axleAxis.y.toFixed(5),
+                +carRig.wheels[q].axleAxis.z.toFixed(5)
+              ],
+              parts: carRig.wheels[q].parts,
+              staticParts: carRig.wheels[q].staticParts
             }])
           ),
           steeringWheelPivot: swPivotOrigin ? {
             x: +swPivotOrigin.x.toFixed(3),
             y: +swPivotOrigin.y.toFixed(3),
             z: +swPivotOrigin.z.toFixed(3),
-            meshes: carRig.swMeshCount
-          } : null
+            tiltDeg: 18,
+            meshes: carRig.swMeshCount,
+            lcdAttached: carRig.lcdAttached
+          } : null,
+          activeAero: {
+            rearDrsTris: carRig.rearDrsTris,
+            frontAeroTris: carRig.frontAeroTris
+          }
         };
 
         carBodyGroup.add(model);
         updateCarRigVisuals(0);
+        drawPcu8dLcd(true);
         activeCarId = carInfo.id;
         document.getElementById('hud-car-name').textContent = carInfo.name.toUpperCase();
         document.getElementById('hud-team-bar').style.background = carInfo.hex;
@@ -1981,12 +2958,19 @@ const carState = {
   slipFront: 0, slipRear: 0,
   surfaceType: 0, onKerb: false,
   tcActive: false, absActive: false, frontLock: false, wheelspin: 0,
-  chassisPitch: 0, chassisRoll: 0, chassisHeave: 0,
+  chassisPitch: 0, chassisRoll: 0, chassisHeave: 0, aeroSquat: 0,
   roadPitch: 0, roadRoll: 0,
+  wallContactTimer: 0, wallNx: 0, wallNz: 0,
   lapTime: 0, lapDist: 0, lapNum: 1, bestLap: getBestLap(), leftStart: false,
   currentLapTrace: [], bestLapTrace: [], lastTraceDist: -999,
   groundMissCount: 0, barrierSlideCount: 0
 };
+
+function syncCamModeUI() {
+  const btn = document.getElementById('btn-cam');
+  if (btn) btn.textContent = '視角: ' + CAM_NAMES[camMode];
+  document.body.classList.toggle('cam-cockpit', camMode === 2);
+}
 
 function updateSunShadow() {
   const sinH = Math.sin(carState.heading), cosH = Math.cos(carState.heading);
@@ -2001,9 +2985,10 @@ function computeCameraTransform(targetOut, lookOut) {
   const sinH = Math.sin(carState.heading), cosH = Math.cos(carState.heading);
   const spdNorm = Math.min(1, Math.abs(carState.speed) / 98);
   const vibY = (carState.surfaceType === 1 && Math.abs(carState.vx) > 2) ? carState.chassisHeave * 0.45 : 0;
+  const squatY = -(carState.aeroSquat || 0);
   if (camMode === 0) {
     // T-Cam: directly above airbox intake with slight downward broadcast tilt, FOV 50-56 deg
-    targetOut.set(carState.pos.x - sinH * 0.35, carState.pos.y + 1.12 + vibY, carState.pos.z - cosH * 0.35);
+    targetOut.set(carState.pos.x - sinH * 0.35, carState.pos.y + 1.12 + vibY + squatY, carState.pos.z - cosH * 0.35);
     lookOut.set(carState.pos.x + sinH * 22, carState.pos.y + 0.26, carState.pos.z + cosH * 22);
     camera.fov = 50 + spdNorm * 6;
   } else if (camMode === 1) {
@@ -2013,9 +2998,9 @@ function computeCameraTransform(targetOut, lookOut) {
     lookOut.set(carState.pos.x + sinH * 16, carState.pos.y + 0.85, carState.pos.z + cosH * 16);
     camera.fov = 50 + spdNorm * 6;
   } else {
-    // Cockpit: driver eye level (y + 0.72m, z + 0.05m), FOV 56-62 deg facing steering wheel & road
-    targetOut.set(carState.pos.x + sinH * 0.05, carState.pos.y + 0.72 + vibY, carState.pos.z + cosH * 0.05);
-    lookOut.set(carState.pos.x + sinH * 28, carState.pos.y + 0.62, carState.pos.z + cosH * 28);
+    // Cockpit: driver eye level (y + 0.72m, z + 0.05m), FOV 56-62 deg facing steering wheel PCU-8D & road
+    targetOut.set(carState.pos.x + sinH * 0.05, carState.pos.y + 0.72 + vibY + squatY, carState.pos.z + cosH * 0.05);
+    lookOut.set(carState.pos.x + sinH * 28, carState.pos.y + 0.56, carState.pos.z + cosH * 28);
     camera.fov = 56 + spdNorm * 6;
   }
 }
@@ -2051,17 +3036,21 @@ function placeCarAt(pt, heading = 0) {
   carState.slipFront = 0; carState.slipRear = 0;
   carState.surfaceType = surf; carState.onKerb = (surf === 1);
   carState.tcActive = false; carState.absActive = false; carState.frontLock = false; carState.wheelspin = 0;
-  carState.chassisPitch = 0; carState.chassisRoll = 0; carState.chassisHeave = 0;
+  carState.chassisPitch = 0; carState.chassisRoll = 0; carState.chassisHeave = 0; carState.aeroSquat = 0;
   carState.roadPitch = 0; carState.roadRoll = 0;
+  carState.wallContactTimer = 0; carState.wallNx = 0; carState.wallNz = 0;
   carState.lapTime = 0; carState.lapDist = 0; carState.leftStart = false;
   carState.currentLapTrace = []; carState.lastTraceDist = -999;
   carState.groundMissCount = 0; carState.barrierSlideCount = 0;
   carRig.wheelSpin = 0;
+  carRig.aeroOpenFrac = 0;
+  f125Ers = 100;
   carRoot.position.copy(carState.pos);
   carRoot.rotation.y = carState.heading;
   carBodyGroup.rotation.set(0, 0, 0);
   carBodyGroup.position.set(0, 0, 0);
   updateCarRigVisuals(0);
+  drawPcu8dLcd(true);
   snapCamera();
 }
 
@@ -2085,15 +3074,15 @@ function updateTouchSteer(dt) {
   const spdNorm = Math.min(1, Math.abs(carState.vx) / 90);
   if (raw !== 0) {
     const opposing = touchSteer !== 0 && Math.sign(raw) !== Math.sign(touchSteer);
-    const rate = opposing ? 6.5 : (2.6 + 1.6 * (1 - spdNorm));
+    const rate = opposing ? 8.4 : (3.5 + 2.1 * (1 - spdNorm));
     const delta = raw - touchSteer;
     touchSteer += Math.sign(delta) * Math.min(Math.abs(delta), rate * dt);
   } else if (Math.abs(touchSteer) > 0.001) {
-    const returnRate = 7.5;
+    const returnRate = 8.6;
     touchSteer -= Math.sign(touchSteer) * Math.min(Math.abs(touchSteer), returnRate * dt);
     if (Math.abs(touchSteer) < 0.004) touchSteer = 0;
   }
-  const curved = Math.sign(touchSteer) * (0.65 * Math.abs(touchSteer) + 0.35 * touchSteer * touchSteer);
+  const curved = Math.sign(touchSteer) * (0.68 * Math.abs(touchSteer) + 0.32 * touchSteer * touchSteer);
   let steer = curved;
   if (gyroEnabled && Math.abs(gyroSteer) > 0.035) {
     steer = Math.max(-1, Math.min(1, steer + gyroSteer));
@@ -2113,15 +3102,16 @@ function stepPhysics(dt, throttle, brake, steerInput, simClockMs) {
 
   for (let s = 0; s < subSteps; s++) {
     const vAbs = Math.abs(carState.vx);
-    const maxDelta = 0.34 / (1 + 0.00052 * carState.vx * carState.vx);
-    carState.steerAngle += (steerInput * maxDelta - carState.steerAngle) * Math.min(1, h * 14);
+    const maxDelta = 0.36 / (1 + 0.00038 * carState.vx * carState.vx);
+    carState.steerAngle += (steerInput * maxDelta - carState.steerAngle) * Math.min(1, h * 16);
 
     if (brake > 0.1 || Math.abs(carState.steerAngle) > 0.14) {
       carState.drsOpen = false;
     }
 
-    const Cl = carState.drsOpen ? 2.05 : 3.55;
-    const Cd = carState.drsOpen ? 0.69 : 0.84;
+    // F1 2026 high-downforce Soft tire aero balance (closed DRS ~320 km/h, open DRS ~340-350 km/h)
+    const Cl = carState.drsOpen ? 2.20 : 4.35;
+    const Cd = carState.drsOpen ? 0.85 : 1.08;
     const aeroFrontFrac = carState.drsOpen ? 0.48 : 0.45;
     const fDown = 0.5 * rhoA * Cl * carState.vx * carState.vx;
     const fDrag = 0.5 * rhoA * Cd * carState.vx * Math.abs(carState.vx);
@@ -2150,7 +3140,7 @@ function stepPhysics(dt, throttle, brake, steerInput, simClockMs) {
     carState.rpmNorm = rpmNorm;
     carState.rpm = Math.round(4200 + rpmNorm * 9000);
 
-    // Dynamic axle vertical loads & surface grip
+    // Dynamic axle vertical loads & Pirelli Soft tire grip (muLong ~2.25, muLat ~2.15)
     const fzStaticF = M * G * (Lr / L);
     const fzStaticR = M * G * (Lf / L);
     const dFzTransfer = M * (carState.longG * G) * (hCG / L);
@@ -2159,8 +3149,12 @@ function stepPhysics(dt, throttle, brake, steerInput, simClockMs) {
 
     const surfGrip = carState.surfaceType === 2 ? 0.56 : (carState.surfaceType === 1 ? 0.88 : 1.0);
     const surfDragExtra = carState.surfaceType === 2 ? (18 * vAbs + 450) : 0;
-    const muF = 1.68 * surfGrip * Math.pow(3800 / Math.max(2000, fzF * 0.5), 0.11);
-    const muR = 1.68 * surfGrip * Math.pow(3800 / Math.max(2000, fzR * 0.5), 0.11);
+    const loadSensF = Math.pow(3800 / Math.max(2000, fzF * 0.5), 0.09);
+    const loadSensR = Math.pow(3800 / Math.max(2000, fzR * 0.5), 0.09);
+    const muLatF = 2.15 * surfGrip * loadSensF;
+    const muLatR = 2.15 * surfGrip * loadSensR;
+    const muLongF = 2.25 * surfGrip * loadSensF;
+    const muLongR = 2.25 * surfGrip * loadSensR;
 
     // Bicycle slip angles & Pacejka lateral forces
     const vEff = Math.max(vAbs, 2.0);
@@ -2170,36 +3164,38 @@ function stepPhysics(dt, throttle, brake, steerInput, simClockMs) {
     carState.slipFront = alphaF;
     carState.slipRear = alphaR;
 
-    let fyF = -muF * fzF * Math.sin(1.45 * Math.atan(10.5 * alphaF));
-    let fyR = -muR * fzR * Math.sin(1.50 * Math.atan(11.2 * alphaR));
+    let fyF = -muLatF * fzF * Math.sin(1.45 * Math.atan(10.5 * alphaF));
+    let fyR = -muLatR * fzR * Math.sin(1.50 * Math.atan(11.2 * alphaR));
 
-    // 1.6L V6 + 350kW MGU-K torque delivery
+    // 1.6L V6 + 350kW MGU-K torque delivery (0-100 ~2.5s, 0-200 ~4.5s, 320 / 345 km/h)
     const ersFactor = 0.88 + 0.12 * Math.max(0, Math.min(1, f125Ers / 100));
-    const highSpdTaper = carState.vx > 91 ? Math.max(0.86, 1 - (carState.vx - 91) * (carState.drsOpen ? 0.008 : 0.014)) : 1.0;
+    const highSpdTaper = carState.vx > 93 ? Math.max(0.84, 1 - (carState.vx - 93) * (carState.drsOpen ? 0.006 : 0.014)) : 1.0;
     const iceKw = 420 * (0.72 + 0.28 * Math.sin(Math.min(1, rpmNorm) * Math.PI * 0.85));
-    const mgukKw = 350 * ersFactor * highSpdTaper;
+    const mgukRamp = 0.45 + 0.55 * Math.min(1, Math.max(0, carState.vx) / 32.0);
+    const mgukKw = 350 * ersFactor * highSpdTaper * mgukRamp;
     const totalPowerW = (iceKw + mgukKw) * 1000;
 
     let fDriveRaw = 0, fBrakeRaw = 0;
     if (carState.vx > 0.6) {
-      fDriveRaw = throttle > 0 ? Math.min(18500, totalPowerW / Math.max(carState.vx, 11.0)) * throttle : 0;
-      fBrakeRaw = brake > 0 ? 34500 * brake : 0;
+      const driveCap = Math.min(13400, 7000 + 148 * carState.vx);
+      fDriveRaw = throttle > 0 ? Math.min(driveCap, totalPowerW / Math.max(carState.vx, 11.0)) * throttle : 0;
+      fBrakeRaw = brake > 0 ? 39000 * brake : 0;
     } else if (brake > 0.1 && throttle < 0.1) {
       fDriveRaw = carState.vx > -15 ? -6200 * brake : 0;
     } else if (carState.vx < -0.2 && throttle > 0.1) {
       fBrakeRaw = -14000 * throttle;
     } else {
-      fDriveRaw = throttle > 0 ? 17500 * throttle : 0;
+      fDriveRaw = throttle > 0 ? 7000 * throttle : 0;
     }
 
     // Traction Control (TC)
     let fDrive = fDriveRaw;
     if (fDriveRaw > 0) {
-      const fRearMax = muR * fzR;
+      const fRearMax = muLongR * fzR;
       const fDriveCap = Math.sqrt(Math.max(400, fRearMax * fRearMax - 0.72 * fyR * fyR));
       if (fDriveRaw > fDriveCap) {
         if (tcEnabled) {
-          fDrive = fDriveCap * 0.94;
+          fDrive = fDriveCap * 0.95;
           carState.tcActive = true;
           carState.wheelspin = 0;
         } else {
@@ -2221,8 +3217,8 @@ function stepPhysics(dt, throttle, brake, steerInput, simClockMs) {
     // Anti-lock Braking System (ABS)
     let fBrkF = 0, fBrkR = 0;
     if (fBrakeRaw > 0 && carState.vx > 0.5) {
-      const fFrontMax = muF * fzF;
-      const fRearMaxB = muR * fzR;
+      const fFrontMax = muLongF * fzF;
+      const fRearMaxB = muLongR * fzR;
       const reqF = fBrakeRaw * 0.58;
       const reqR = fBrakeRaw * 0.42;
       const capF = Math.sqrt(Math.max(400, fFrontMax * fFrontMax - 0.65 * fyF * fyF));
@@ -2259,8 +3255,8 @@ function stepPhysics(dt, throttle, brake, steerInput, simClockMs) {
     carState.longG = axBody / G;
 
     // Semi-implicit (Rosenbrock) lateral/yaw damping + smooth Ackermann kinematic transition for v < 12 m/s
-    const cF = (muF * fzF * 1.45 * 10.5) / (1 + 110.25 * alphaF * alphaF);
-    const cR = (muR * fzR * 1.50 * 11.2) / (1 + 125.44 * alphaR * alphaR);
+    const cF = (muLatF * fzF * 1.45 * 10.5) / (1 + 110.25 * alphaF * alphaF);
+    const cR = (muLatR * fzR * 1.50 * 11.2) / (1 + 125.44 * alphaR * alphaR);
     const dampY = (cF + cR) / (M * vEff);
     const dampR = (Lf * Lf * cF + Lr * Lr * cR) / (Iz * vEff);
 
@@ -2290,20 +3286,59 @@ function stepPhysics(dt, throttle, brake, steerInput, simClockMs) {
       carState.longG = 0; carState.latG = 0;
     }
 
-    const nextH = carState.heading + carState.yawRate * h;
+    // Low-speed barrier escape assist: turn nose cleanly away from wall at ~1.4 rad/s with tangential slide thrust
+    let escapeYawBoost = 0;
+    let escapeActive = false;
+    if (carState.wallContactTimer > 0) {
+      carState.wallContactTimer = Math.max(0, carState.wallContactTimer - h);
+      if (Math.abs(carState.vx) < 2.2 && throttle > 0.1 && Math.abs(steerInput) > 0.08) {
+        const curSin = Math.sin(carState.heading), curCos = Math.cos(carState.heading);
+        const normalLeft = curCos * carState.wallNx - curSin * carState.wallNz;
+        const normalFwd = curSin * carState.wallNx + curCos * carState.wallNz;
+        const steeringAway = (steerInput * normalLeft > 0.04) || (normalFwd < -0.55 && Math.abs(steerInput) > 0.15);
+        if (steeringAway) {
+          escapeActive = true;
+          escapeYawBoost = Math.sign(steerInput) * Math.min(1, Math.abs(steerInput) * 1.15) * 1.45;
+          carState.yawRate = escapeYawBoost;
+          // Maintain smooth forward/tangential escape thrust so car drives away without needing reverse
+          if (carState.vx < 2.2) {
+            carState.vx = Math.min(2.2, carState.vx + 6.5 * throttle * h);
+          }
+        }
+      }
+    }
+
+    let nextH = carState.heading + carState.yawRate * h;
     const sinH = Math.sin(nextH), cosH = Math.cos(nextH);
     const worldVx = sinH * carState.vx + cosH * carState.vy;
     const worldVz = cosH * carState.vx - sinH * carState.vy;
     const rawNextX = carState.pos.x + worldVx * h;
     const rawNextZ = carState.pos.z + worldVz * h;
 
-    // Only slide tangentially when hitting outer map perimeter or genuine vertical guardrails
-    const res = resolveBarrierAndBounds(rawNextX, rawNextZ, carState.pos.y, worldVx, worldVz);
+    // Only slide tangentially when hitting outer map perimeter or genuine vertical guardrails/tire walls
+    const isLowSpeedWall = Math.abs(carState.vx) < 2.0;
+    const res = resolveBarrierAndBounds(rawNextX, rawNextZ, carState.pos.y, worldVx, worldVz, isLowSpeedWall);
     if (res.collided) {
       carState.vx = sinH * res.wvx + cosH * res.wvz;
       carState.vy = cosH * res.wvx - sinH * res.wvz;
-      carState.yawRate *= 0.85;
+      if (!escapeActive) carState.yawRate *= 0.85;
       carState.barrierSlideCount++;
+      if (Math.hypot(res.nx, res.nz) > 0.1) {
+        carState.wallNx = res.nx;
+        carState.wallNz = res.nz;
+        carState.wallContactTimer = 0.22;
+      }
+      // Instant low-speed escape rotation + tangential thrust on the very frame of contact
+      if (Math.abs(carState.vx) < 2.0 && throttle > 0.1 && Math.abs(steerInput) > 0.08 && !escapeActive) {
+        const normalLeft = cosH * carState.wallNx - sinH * carState.wallNz;
+        const normalFwd = sinH * carState.wallNx + cosH * carState.wallNz;
+        if ((steerInput * normalLeft > 0.04) || (normalFwd < -0.55 && Math.abs(steerInput) > 0.15)) {
+          const turnRate = Math.sign(steerInput) * Math.min(1, Math.abs(steerInput) * 1.15) * 1.45;
+          nextH += turnRate * h;
+          carState.yawRate = turnRate;
+          carState.vx = Math.max(carState.vx, 0.85 * throttle);
+        }
+      }
     }
 
     carState.heading = nextH;
@@ -2342,7 +3377,7 @@ function stepPhysics(dt, throttle, brake, steerInput, simClockMs) {
     });
   }
 
-  // 4-point road slope + dynamic weight transfer pitch/roll + kerb vibration
+  // 4-point road slope + dynamic weight transfer pitch/roll + kerb vibration + high-speed Aero Squat
   const sinH = Math.sin(carState.heading), cosH = Math.cos(carState.heading);
   const yF = sampleGroundHeight(carState.pos.x + sinH * 1.7, carState.pos.z + cosH * 1.7, carState.pos.y, 0.8, 1.5);
   const yR = sampleGroundHeight(carState.pos.x - sinH * 1.7, carState.pos.z - cosH * 1.7, carState.pos.y, 0.8, 1.5);
@@ -2365,10 +3400,13 @@ function stepPhysics(dt, throttle, brake, steerInput, simClockMs) {
     heaveTarget = Math.sin(simClockMs * 0.065) * 0.022;
   }
 
+  // Aero Squat: smooth body suspension compression up to 0.020m under downforce (rebounds slightly when DRS opens)
+  const squatTarget = Math.max(0, Math.min(0.020, (carState.downforceN / 28500) * 0.020));
   const blend = Math.min(1, dt * 16);
   carState.chassisPitch += (rPitch + dynPitch - carState.chassisPitch) * blend;
   carState.chassisRoll += (rRoll + dynRoll + vibRoll - carState.chassisRoll) * blend;
   carState.chassisHeave += (heaveTarget - carState.chassisHeave) * Math.min(1, dt * 28);
+  carState.aeroSquat += (squatTarget - carState.aeroSquat) * Math.min(1, dt * 10);
 
   updateCarRigVisuals(dt);
 }
@@ -2463,7 +3501,7 @@ function loop(now) {
     carRoot.rotation.y = carState.heading;
     carBodyGroup.rotation.x = carState.chassisPitch;
     carBodyGroup.rotation.z = carState.chassisRoll;
-    carBodyGroup.position.y = carState.chassisHeave;
+    carBodyGroup.position.y = carState.chassisHeave - carState.aeroSquat;
   }
 
   updateSunShadow();
@@ -2530,7 +3568,7 @@ document.getElementById('btn-start').addEventListener('click', async () => {
 });
 
 document.getElementById('btn-garage').addEventListener('click', () => { isPaused = true; renderGarage(); document.getElementById('garage-modal').classList.remove('hidden'); });
-document.getElementById('btn-cam').addEventListener('click', () => { camMode = (camMode + 1) % 3; document.getElementById('btn-cam').textContent = '視角: ' + CAM_NAMES[camMode]; snapCamera(); });
+document.getElementById('btn-cam').addEventListener('click', () => { camMode = (camMode + 1) % 3; syncCamModeUI(); snapCamera(); });
 document.getElementById('btn-drs').addEventListener('click', () => { initAudio(); carState.drsOpen = !carState.drsOpen; showToast(carState.drsOpen ? 'DRS 已開啟' : 'DRS 關閉'); });
 document.getElementById('btn-auto').addEventListener('click', () => {
   autoThrottle = !autoThrottle;
@@ -2828,7 +3866,12 @@ window.__F1_DEBUG__ = {
       flSpinX: carRig.wheels.FL ? +carRig.wheels.FL.spinPivot.rotation.x.toFixed(4) : null,
       rlSpinX: carRig.wheels.RL ? +carRig.wheels.RL.spinPivot.rotation.x.toFixed(4) : null,
       swRotZ: carRig.steeringWheel ? +carRig.steeringWheel.rotation.z.toFixed(4) : null,
-      swMeshCount: carRig.swMeshCount
+      swMeshCount: carRig.swMeshCount,
+      rearDrsAngle: +carRig.rearDrsAngle.toFixed(4),
+      frontAeroAngle: +carRig.frontAeroAngle.toFixed(4),
+      rearDrsTris: carRig.rearDrsTris,
+      frontAeroTris: carRig.frontAeroTris,
+      lcdAttached: carRig.lcdAttached
     },
     physics: {
       vx: +carState.vx.toFixed(3),
@@ -2856,6 +3899,7 @@ window.__F1_DEBUG__ = {
       chassisPitch: +carState.chassisPitch.toFixed(5),
       chassisRoll: +carState.chassisRoll.toFixed(5),
       chassisHeave: +carState.chassisHeave.toFixed(5),
+      aeroSquat: +carState.aeroSquat.toFixed(5),
       roadPitch: +carState.roadPitch.toFixed(5),
       roadRoll: +carState.roadRoll.toFixed(5)
     }
@@ -2865,11 +3909,12 @@ window.__F1_DEBUG__ = {
     setAudioProfile(CARS[idx].id);
     await loadSelectedCar(CARS[idx]);
     updateCarRigVisuals(0);
+    drawPcu8dLcd(true);
     snapCamera();
   },
   setCamMode: (m) => {
     camMode = m;
-    document.getElementById('btn-cam').textContent = '視角: ' + CAM_NAMES[camMode];
+    syncCamModeUI();
     snapCamera();
   },
   setPose: (x, y, z, heading) => {
@@ -2900,18 +3945,22 @@ window.__F1_DEBUG__ = {
       const st = updateTouchSteer(stepDt);
       stepPhysics(stepDt, thr, brk, st, clock);
       if (carState.speed > 2 || carState.lapTime > 0) carState.lapTime += stepDt;
+      if (thr > 0.5) f125Ers = Math.max(12, f125Ers - stepDt * 5.2);
+      else if (brk > 0.1) f125Ers = Math.min(100, f125Ers + stepDt * 14.0);
+      else f125Ers = Math.min(100, f125Ers + stepDt * 2.5);
     }
     const kmh = Math.round(Math.abs(carState.speed) * 3.6);
     document.getElementById('hud-speed').textContent = kmh;
     document.getElementById('hud-gear').textContent = carState.gear;
     document.getElementById('hud-lap').textContent = formatTime(carState.lapTime);
     document.getElementById('hud-drs').className = 'f125-drs' + (carState.drsOpen ? ' open' : '');
-    updateF125Dial(carState.rpmNorm, touch.up ? 1 : 0, touch.down ? 1 : 0, stepDt, carState.lapTime, carState.bestLap);
+    updateF125Dial(carState.rpmNorm, touch.up ? 1 : 0, touch.down ? 1 : 0, 0, carState.lapTime, carState.bestLap);
+    drawPcu8dLcd(true);
     carRoot.position.copy(carState.pos);
     carRoot.rotation.y = carState.heading;
     carBodyGroup.rotation.x = carState.chassisPitch;
     carBodyGroup.rotation.z = carState.chassisRoll;
-    carBodyGroup.position.y = carState.chassisHeave;
+    carBodyGroup.position.y = carState.chassisHeave - carState.aeroSquat;
     snapCamera();
   },
   sampleGround: (x, z, refY) => sampleGroundNear(x, z, refY, 5, 10),
@@ -2919,6 +3968,7 @@ window.__F1_DEBUG__ = {
   pauseRender: (v) => { debugRenderPaused = !!v; },
   renderOnce: () => { renderer.render(scene, camera); }
 };
+syncCamModeUI();
 
 </script>
 </body>
