@@ -1,0 +1,1670 @@
+<!DOCTYPE html>
+<html lang="zh-Hant">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+<meta name="apple-mobile-web-app-title" content="F1 2026">
+<meta name="theme-color" content="#090d14">
+<link rel="manifest" href="./manifest.json">
+<title>F1 2026 Shanghai GLB Track — iPhone 15 Pro</title>
+<script type="importmap">
+{
+  "imports": {
+    "three": "https://cdn.jsdelivr.net/npm/three@0.168.0/build/three.module.js",
+    "three/addons/": "https://cdn.jsdelivr.net/npm/three@0.168.0/examples/jsm/"
+  }
+}
+</script>
+<style>
+  :root {
+    --bg: #090d14;
+    --panel: rgba(10, 14, 22, 0.78);
+    --border: rgba(255, 255, 255, 0.16);
+    --accent: #e10600;
+    --green: #00e676;
+    --purple: #c084fc;
+    --yellow: #fbbf24;
+    --text: #f8fafc;
+    --muted: #94a3b8;
+    --sat: env(safe-area-inset-top, 0px);
+    --sar: env(safe-area-inset-right, 0px);
+    --sab: env(safe-area-inset-bottom, 0px);
+    --sal: env(safe-area-inset-left, 0px);
+  }
+  * {
+    box-sizing: border-box; margin: 0; padding: 0;
+    -webkit-tap-highlight-color: transparent;
+    -webkit-user-select: none; user-select: none;
+    -webkit-touch-callout: none;
+  }
+  html, body {
+    width: 100%; height: 100%; height: 100dvh; overflow: hidden;
+    background: var(--bg); color: var(--text);
+    font-family: -apple-system, BlinkMacSystemFont, "SF Pro Display", "Inter", sans-serif;
+    touch-action: none; overscroll-behavior: none;
+  }
+  #canvas-wrap { position: fixed; inset: 0; width: 100%; height: 100%; }
+  canvas { display: block; width: 100%; height: 100%; }
+
+  #loader {
+    position: fixed; inset: 0; z-index: 60;
+    background: rgba(7, 10, 16, 0.94); backdrop-filter: blur(12px); -webkit-backdrop-filter: blur(12px);
+    display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 12px;
+    padding: 20px; text-align: center;
+  }
+  #loader.hidden { display: none; }
+  .loader-title { font-size: 15px; font-weight: 800; }
+  .loader-bar-wrap { width: 260px; height: 6px; background: rgba(255,255,255,0.12); border-radius: 99px; overflow: hidden; }
+  .loader-bar { height: 100%; width: 0%; background: var(--accent); transition: width 0.12s; }
+  .loader-sub { font-size: 11px; color: var(--muted); max-width: 340px; line-height: 1.5; }
+
+  .hud-top {
+    position: fixed;
+    top: max(8px, var(--sat));
+    left: max(10px, var(--sal));
+    right: max(10px, var(--sar));
+    display: flex; justify-content: space-between; align-items: flex-start;
+    gap: 8px; pointer-events: none; z-index: 30;
+  }
+  .hud-card {
+    background: var(--panel); border: 1px solid var(--border);
+    backdrop-filter: blur(12px); -webkit-backdrop-filter: blur(12px);
+    border-radius: 10px; padding: 7px 10px; pointer-events: auto;
+  }
+  .driver-badge { display: flex; align-items: center; gap: 8px; }
+  .team-bar { width: 4px; height: 28px; border-radius: 2px; background: var(--accent); }
+  .car-name { font-size: 12px; font-weight: 800; white-space: nowrap; }
+  .track-sub { font-size: 10px; color: var(--muted); margin-top: 1px; white-space: nowrap; }
+
+  .top-actions {
+    display: flex; gap: 5px; flex-wrap: nowrap; overflow-x: auto; max-width: 52vw;
+    pointer-events: auto; scrollbar-width: none;
+  }
+  .top-actions::-webkit-scrollbar { display: none; }
+  .btn-hud {
+    background: var(--panel); border: 1px solid var(--border); color: var(--text);
+    border-radius: 8px; padding: 6px 9px; font-size: 11px; font-weight: 700;
+    cursor: pointer; white-space: nowrap; flex-shrink: 0;
+    backdrop-filter: blur(8px); -webkit-backdrop-filter: blur(8px);
+  }
+  .btn-hud.active { border-color: var(--green); color: var(--green); background: rgba(0,230,118,0.14); }
+
+  .timing-box { text-align: right; min-width: 118px; }
+  .lap-time { font-size: 16px; font-weight: 800; font-variant-numeric: tabular-nums; line-height: 1.1; }
+  .best-row { font-size: 10px; color: var(--muted); margin-top: 2px; display: flex; justify-content: flex-end; gap: 6px; }
+  .best-val { color: var(--purple); font-weight: 700; font-variant-numeric: tabular-nums; }
+
+  .rotate-banner {
+    position: fixed; top: calc(max(8px, var(--sat)) + 54px); left: 50%; transform: translateX(-50%);
+    background: rgba(251, 191, 36, 0.16); border: 1px solid rgba(251, 191, 36, 0.45);
+    color: #fde68a; font-size: 11px; font-weight: 700; padding: 5px 12px; border-radius: 999px;
+    z-index: 22; display: none; white-space: nowrap;
+  }
+  @media (orientation: portrait) { .rotate-banner { display: block; } }
+
+  .telemetry {
+    position: fixed; bottom: max(10px, var(--sab)); left: 50%; transform: translateX(-50%);
+    z-index: 20; min-width: 192px; padding: 7px 11px; pointer-events: none;
+    display: flex; flex-direction: column; align-items: center; gap: 4px;
+  }
+  .rpm-strip { display: flex; gap: 2px; width: 100%; }
+  .rpm-led { height: 5px; flex: 1; border-radius: 2px; background: rgba(255,255,255,0.12); }
+  .tel-main { display: flex; align-items: baseline; justify-content: space-between; width: 100%; gap: 10px; }
+  .gear-box { font-size: 26px; font-weight: 900; color: var(--yellow); min-width: 26px; text-align: center; line-height: 1; }
+  .speed-wrap { text-align: center; flex: 1; }
+  .speed-val { font-size: 28px; font-weight: 900; line-height: 1; font-variant-numeric: tabular-nums; }
+  .speed-unit { font-size: 9px; color: var(--muted); letter-spacing: 0.8px; }
+  .drs-badge { font-size: 10px; font-weight: 800; padding: 3px 7px; border-radius: 5px; background: rgba(255,255,255,0.08); color: var(--muted); border: 1px solid transparent; }
+  .drs-badge.open { background: rgba(0,230,118,0.22); border-color: var(--green); color: var(--green); }
+  .pedal-bars { display: flex; gap: 5px; width: 100%; }
+  .pbar-track { flex: 1; height: 4px; background: rgba(255,255,255,0.1); border-radius: 2px; overflow: hidden; }
+  .pbar-fill { height: 100%; width: 0%; }
+  .pbar-fill.thr { background: var(--green); }
+  .pbar-fill.brk { background: var(--accent); }
+
+  .touch-left {
+    position: fixed; bottom: max(12px, var(--sab)); left: max(12px, var(--sal));
+    z-index: 24; display: flex; gap: 10px; align-items: flex-end;
+  }
+  .touch-right {
+    position: fixed; bottom: max(12px, var(--sab)); right: max(12px, var(--sar));
+    z-index: 24; display: flex; gap: 10px; align-items: flex-end;
+  }
+  .right-col { display: flex; flex-direction: column; gap: 8px; align-items: center; }
+  .touch-btn {
+    width: 74px; height: 74px; border-radius: 18px;
+    background: rgba(12, 18, 30, 0.72); border: 1.5px solid rgba(255,255,255,0.24);
+    color: var(--text); font-size: 22px; font-weight: 800;
+    display: flex; align-items: center; justify-content: center;
+    backdrop-filter: blur(8px); -webkit-backdrop-filter: blur(8px); touch-action: none;
+  }
+  .touch-btn.pressed { background: rgba(255,255,255,0.28); transform: scale(0.94); }
+  .touch-btn.thr-btn { width: 76px; height: 88px; border-color: rgba(0,230,118,0.65); font-size: 14px; }
+  .touch-btn.brk-btn { width: 68px; height: 68px; border-color: rgba(225,6,0,0.7); font-size: 14px; }
+  .touch-btn.drs-thumb { width: 76px; height: 36px; border-radius: 10px; font-size: 12px; font-weight: 800; border-color: rgba(251,191,36,0.5); color: var(--yellow); }
+  .touch-btn.drs-thumb.open { background: rgba(0,230,118,0.28); border-color: var(--green); color: var(--green); }
+
+  .modal-backdrop {
+    position: fixed; inset: 0; z-index: 40;
+    background: rgba(5, 8, 14, 0.88); backdrop-filter: blur(14px); -webkit-backdrop-filter: blur(14px);
+    display: flex; align-items: center; justify-content: center;
+    padding: max(12px, var(--sat)) max(14px, var(--sar)) max(12px, var(--sab)) max(14px, var(--sal));
+  }
+  .modal-backdrop.hidden { display: none; }
+  .modal-card {
+    width: 100%; max-width: 680px; max-height: 94dvh; overflow-y: auto;
+    background: #111622; border: 1px solid rgba(255,255,255,0.14);
+    border-radius: 16px; padding: 13px 16px;
+  }
+  .modal-title { font-size: 16px; font-weight: 800; margin-bottom: 3px; }
+  .modal-sub { font-size: 11.5px; color: var(--muted); margin-bottom: 8px; line-height: 1.4; }
+  .car-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(145px, 1fr)); gap: 6px; margin-bottom: 8px; }
+  .car-opt { background: rgba(255,255,255,0.04); border: 1.5px solid rgba(255,255,255,0.1); border-radius: 10px; padding: 7px 9px; cursor: pointer; text-align: left; color: var(--text); }
+  .car-opt.selected { border-color: #fff; background: rgba(255,255,255,0.13); }
+  .car-opt-top { display: flex; align-items: center; gap: 7px; margin-bottom: 2px; }
+  .swatch { width: 11px; height: 11px; border-radius: 3px; }
+  .car-opt-name { font-size: 12px; font-weight: 700; }
+  .car-opt-code { font-size: 10px; color: var(--muted); }
+
+  .track-box {
+    background: rgba(255,255,255,0.04); border: 1px dashed rgba(255,255,255,0.22);
+    border-radius: 10px; padding: 7px 10px; margin-bottom: 8px;
+    display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px;
+  }
+  .track-status { font-size: 11px; color: var(--muted); line-height: 1.45; flex: 1; min-width: 190px; }
+  .track-status strong { color: var(--text); }
+  .btn-sec {
+    background: rgba(255,255,255,0.1); border: 1px solid rgba(255,255,255,0.2); color: var(--text);
+    border-radius: 8px; padding: 8px 12px; font-size: 12px; font-weight: 700; cursor: pointer;
+  }
+  .btn-primary { width: 100%; padding: 12px; border-radius: 10px; border: none; background: var(--accent); color: #fff; font-size: 14px; font-weight: 800; cursor: pointer; }
+  .toast {
+    position: fixed; top: calc(max(8px, var(--sat)) + 52px); left: 50%; transform: translateX(-50%);
+    background: rgba(15, 23, 42, 0.94); border: 1px solid var(--border);
+    padding: 6px 14px; border-radius: 999px; font-size: 11px; font-weight: 700;
+    z-index: 35; opacity: 0; pointer-events: none; transition: opacity 0.25s; white-space: nowrap;
+  }
+  .toast.show { opacity: 1; }
+
+  @media (orientation: portrait) {
+    .telemetry { bottom: calc(max(12px, var(--sab)) + 104px); }
+    .touch-btn { width: 66px; height: 66px; }
+    .touch-btn.thr-btn { width: 68px; height: 78px; }
+  }
+
+  
+  /* === EA SPORTS F1 25 TIME TRIAL AUTHENTIC UI === */
+  .hud-top {
+    top: max(10px, var(--sat));
+    left: max(12px, var(--sal));
+    right: max(12px, var(--sar));
+    align-items: flex-start;
+  }
+  .hud-card {
+    background: rgba(12, 14, 20, 0.72);
+    border: none;
+    border-radius: 4px;
+    backdrop-filter: blur(12px);
+    -webkit-backdrop-filter: blur(12px);
+    box-shadow: 0 4px 18px rgba(0, 0, 0, 0.35);
+  }
+
+  /* Top-Left: F1 25 Single-Driver Timing Tower */
+  .f125-tower {
+    width: 196px;
+    overflow: hidden;
+    pointer-events: auto;
+    border-top: 2.5px solid #e10600;
+  }
+  .f125-tower-hdr {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    padding: 4px 8px;
+    background: rgba(255, 255, 255, 0.05);
+    font-size: 9px;
+    font-weight: 800;
+    letter-spacing: 1px;
+    color: rgba(255, 255, 255, 0.78);
+  }
+  .f125-logo {
+    color: #fff;
+    font-style: italic;
+    font-weight: 900;
+    letter-spacing: 0.4px;
+  }
+  .f125-logo span { color: #e10600; }
+  .f125-driver-row {
+    display: flex;
+    align-items: center;
+    gap: 7px;
+    padding: 6px 8px;
+    border-bottom: 1px solid rgba(255, 255, 255, 0.07);
+  }
+  .f125-pos {
+    width: 18px;
+    height: 18px;
+    background: #e10600;
+    color: #fff;
+    font-size: 10px;
+    font-weight: 900;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    border-radius: 2px;
+    flex-shrink: 0;
+  }
+  .f125-tower .team-bar {
+    width: 3px;
+    height: 18px;
+    border-radius: 1px;
+    flex-shrink: 0;
+  }
+  .f125-tower .car-name {
+    font-size: 11px;
+    font-weight: 800;
+    letter-spacing: 0.4px;
+    flex: 1;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  .f125-tyre {
+    width: 17px;
+    height: 17px;
+    border-radius: 50%;
+    border: 2px solid #ef4444;
+    color: #fff;
+    font-size: 9px;
+    font-weight: 900;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    flex-shrink: 0;
+  }
+  .f125-timing {
+    padding: 6px 8px 7px;
+    display: flex;
+    flex-direction: column;
+    gap: 3px;
+  }
+  .f125-time-row {
+    display: flex;
+    justify-content: space-between;
+    align-items: baseline;
+  }
+  .f125-lbl {
+    font-size: 8.5px;
+    font-weight: 700;
+    letter-spacing: 0.8px;
+    color: rgba(255, 255, 255, 0.5);
+  }
+  .f125-tower .lap-time {
+    font-size: 14px;
+    font-weight: 800;
+    font-variant-numeric: tabular-nums;
+    color: #fff;
+  }
+  .f125-tower .best-val {
+    font-size: 11.5px;
+    font-weight: 800;
+    color: #c084fc;
+    font-variant-numeric: tabular-nums;
+  }
+  .f125-tower .sectors {
+    display: flex;
+    gap: 3px;
+    margin-top: 2px;
+  }
+  .f125-tower .sec-pill {
+    flex: 1;
+    text-align: center;
+    font-size: 8px;
+    font-weight: 700;
+    padding: 2px 3px;
+    border-radius: 2px;
+    background: rgba(255, 255, 255, 0.06);
+  }
+
+  /* Top-Center: F1 25 Time Trial Live Delta Bar */
+  .f125-delta {
+    position: fixed;
+    top: max(10px, var(--sat));
+    left: 50%;
+    transform: translateX(-50%);
+    z-index: 20;
+    background: rgba(12, 14, 20, 0.68);
+    border-top: 2px solid rgba(255, 255, 255, 0.25);
+    border-radius: 3px;
+    padding: 4px 14px;
+    text-align: center;
+    pointer-events: none;
+    backdrop-filter: blur(10px);
+    -webkit-backdrop-filter: blur(10px);
+    min-width: 112px;
+  }
+  .f125-delta-lbl {
+    font-size: 8px;
+    font-weight: 800;
+    letter-spacing: 1px;
+    color: rgba(255, 255, 255, 0.5);
+  }
+  .f125-delta-val {
+    font-size: 13px;
+    font-weight: 900;
+    font-variant-numeric: tabular-nums;
+    color: #fff;
+    line-height: 1.15;
+  }
+  .f125-delta.fast { border-top-color: #00e676; }
+  .f125-delta.fast .f125-delta-val { color: #00e676; }
+  .f125-delta.slow { border-top-color: #e10600; }
+  .f125-delta.slow .f125-delta-val { color: #ff4d4d; }
+
+  /* Top-Right: Compact F1 25 Menu Controls */
+  .top-right-wrap {
+    display: flex;
+    flex-direction: column;
+    align-items: flex-end;
+    gap: 5px;
+    pointer-events: auto;
+  }
+  .quick-bar { display: flex; gap: 5px; }
+  .btn-hud {
+    background: rgba(12, 14, 20, 0.62);
+    border: none;
+    border-bottom: 2px solid rgba(255, 255, 255, 0.14);
+    color: rgba(255, 255, 255, 0.86);
+    border-radius: 3px;
+    padding: 5px 9px;
+    font-size: 10.5px;
+    font-weight: 800;
+    letter-spacing: 0.4px;
+    backdrop-filter: blur(8px);
+    -webkit-backdrop-filter: blur(8px);
+  }
+  .btn-hud.active {
+    border-bottom-color: #00e676;
+    color: #00e676;
+    background: rgba(0, 230, 118, 0.14);
+  }
+  .menu-drawer {
+    display: none;
+    flex-direction: column;
+    gap: 3px;
+    padding: 5px;
+    background: rgba(12, 14, 20, 0.94);
+    border-top: 2px solid #e10600;
+    border-radius: 4px;
+    backdrop-filter: blur(14px);
+    -webkit-backdrop-filter: blur(14px);
+    min-width: 138px;
+  }
+  .menu-drawer.open { display: flex; }
+  .menu-drawer .btn-hud {
+    width: 100%;
+    text-align: left;
+    background: rgba(255, 255, 255, 0.05);
+    border: none;
+    padding: 5px 9px;
+  }
+
+  /* Subtle Minimap (Canvas preview) */
+  .minimap-wrap {
+    position: fixed;
+    top: calc(max(10px, var(--sat)) + 38px);
+    right: max(12px, var(--sar));
+    bottom: auto; left: auto;
+    background: rgba(12, 14, 20, 0.42);
+    border: none;
+    border-radius: 4px;
+    padding: 4px;
+    pointer-events: none;
+  }
+  #minimap { width: 92px; height: 68px; opacity: 0.85; }
+
+  /* Bottom-Center: Iconic F1 25 Curved SVG Telemetry Dial */
+  .telemetry {
+    position: fixed;
+    bottom: max(8px, var(--sab));
+    left: 50%;
+    transform: translateX(-50%);
+    z-index: 20;
+    width: 244px;
+    height: 112px;
+    padding: 0;
+    background: radial-gradient(ellipse at 50% 88%, rgba(14, 17, 26, 0.78) 0%, rgba(10, 12, 18, 0.42) 66%, transparent 78%);
+    border: none;
+    box-shadow: none;
+    backdrop-filter: none;
+    -webkit-backdrop-filter: none;
+    pointer-events: none;
+    display: block;
+  }
+  .f125-dial-svg {
+    position: absolute;
+    inset: 0;
+    width: 100%;
+    height: 100%;
+    overflow: visible;
+  }
+  .f125-dial-center {
+    position: absolute;
+    inset: 0;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: flex-end;
+    padding-bottom: 10px;
+  }
+  .f125-gear-row {
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    gap: 14px;
+    margin-bottom: -2px;
+  }
+  .f125-gear {
+    font-size: 32px;
+    font-weight: 900;
+    font-style: italic;
+    color: #fff;
+    line-height: 1;
+    text-shadow: 0 2px 10px rgba(0, 0, 0, 0.6);
+    min-width: 26px;
+    text-align: center;
+  }
+  .f125-drs {
+    font-size: 9px;
+    font-weight: 900;
+    letter-spacing: 0.7px;
+    padding: 2px 6px;
+    border-radius: 2px;
+    background: rgba(255, 255, 255, 0.08);
+    color: rgba(255, 255, 255, 0.45);
+  }
+  .f125-drs.open {
+    background: #00e676;
+    color: #04130a;
+    box-shadow: 0 0 10px rgba(0, 230, 118, 0.55);
+  }
+  .f125-ers-tag {
+    font-size: 8.5px;
+    font-weight: 900;
+    letter-spacing: 0.5px;
+    color: #facc15;
+    min-width: 34px;
+    text-align: right;
+  }
+  .f125-speed-row {
+    display: flex;
+    align-items: baseline;
+    gap: 4px;
+  }
+  .f125-speed {
+    font-size: 24px;
+    font-weight: 900;
+    font-style: italic;
+    font-variant-numeric: tabular-nums;
+    color: #f8fafc;
+    line-height: 1.05;
+  }
+  .f125-unit {
+    font-size: 8px;
+    font-weight: 800;
+    letter-spacing: 0.8px;
+    color: rgba(255, 255, 255, 0.5);
+  }
+  .f125-ers-bar-wrap {
+    width: 112px;
+    height: 3.5px;
+    background: rgba(255, 255, 255, 0.12);
+    border-radius: 99px;
+    overflow: hidden;
+    margin-top: 3px;
+  }
+  .f125-ers-fill {
+    height: 100%;
+    width: 100%;
+    background: linear-gradient(90deg, #eab308, #fde047);
+    transition: width 0.08s linear;
+  }
+  /* Hidden legacy hooks kept for JS compatibility */
+  #rpm-strip, .pedal-bars { display: none !important; }
+
+  /* Ultra-Faint, Borderless Touch Controls (No Colored Outlines!) */
+  .touch-btn {
+    background: rgba(255, 255, 255, 0.055) !important;
+    border: none !important;
+    box-shadow: none !important;
+    color: rgba(255, 255, 255, 0.38) !important;
+    backdrop-filter: blur(3px);
+    -webkit-backdrop-filter: blur(3px);
+    transition: background 0.08s ease, color 0.08s ease, transform 0.08s ease;
+  }
+  .touch-btn.pressed {
+    background: rgba(255, 255, 255, 0.19) !important;
+    color: rgba(255, 255, 255, 0.90) !important;
+    transform: scale(0.95);
+  }
+  .touch-btn.thr-btn { width: 78px; height: 86px; border-radius: 18px; font-size: 13px; font-weight: 700; }
+  .touch-btn.brk-btn { width: 68px; height: 68px; border-radius: 16px; font-size: 13px; font-weight: 700; }
+  .touch-btn.drs-thumb { width: 78px; height: 34px; border-radius: 8px; font-size: 11px; font-weight: 700; }
+  .touch-btn.drs-thumb.open {
+    background: rgba(0, 230, 118, 0.16) !important;
+    color: rgba(0, 230, 118, 0.90) !important;
+  }
+
+  /* F1 25 Garage / Vehicle Select Modal Styling */
+  .modal-backdrop {
+    background: radial-gradient(circle at 80% 10%, rgba(225, 6, 0, 0.18), rgba(7, 9, 14, 0.94) 55%);
+  }
+  .modal-card {
+    background: #10131c;
+    border: none;
+    border-top: 3px solid #e10600;
+    border-radius: 6px;
+  }
+  .modal-title {
+    font-style: italic;
+    letter-spacing: 0.4px;
+    text-transform: uppercase;
+  }
+  .car-opt {
+    border-radius: 4px;
+    border: 1px solid rgba(255, 255, 255, 0.08);
+    background: rgba(255, 255, 255, 0.035);
+  }
+  .car-opt.selected {
+    border-color: #e10600;
+    background: rgba(225, 6, 0, 0.12);
+  }
+  .btn-primary {
+    border-radius: 4px;
+    text-transform: uppercase;
+    letter-spacing: 0.8px;
+    font-style: italic;
+  }
+  @media (orientation: portrait) {
+    .telemetry { bottom: calc(max(12px, var(--sab)) + 98px); }
+    .f125-delta { top: calc(max(10px, var(--sat)) + 110px); }
+  }
+
+</style>
+</head>
+<body>
+<div id="canvas-wrap"></div>
+
+<div id="loader" class="hidden">
+  <div class="loader-title" id="loader-title">載入真實 GLB 賽道與賽車...</div>
+  <div class="loader-bar-wrap"><div class="loader-bar" id="loader-bar"></div></div>
+  <div class="loader-sub" id="loader-sub">準備中</div>
+</div>
+
+<div class="hud-top">
+  <div class="hud-card f125-tower">
+    <div class="f125-tower-hdr">
+      <span class="f125-logo">F1<span>®</span> 25</span>
+      <span>LAP <strong id="hud-lap-num" style="color:#fff;">1</strong></span>
+    </div>
+    <div class="f125-driver-row">
+      <div class="f125-pos">1</div>
+      <div class="team-bar" id="hud-team-bar"></div>
+      <div class="car-name" id="hud-car-name">RED BULL RB22</div>
+      <div class="f125-tyre" title="Pirelli Soft">S</div>
+    </div>
+    <div class="f125-timing">
+      <div class="f125-time-row"><span class="f125-lbl">CURRENT</span><span class="lap-time" id="hud-lap">0:00.000</span></div>
+      <div class="f125-time-row"><span class="f125-lbl">BEST</span><span class="best-val" id="hud-best">--:--.---</span></div>
+
+    </div>
+  </div>
+
+  <div class="top-right-wrap">
+    <div class="quick-bar">
+      <button class="btn-hud" id="btn-cam">視角: T-Cam</button>
+      <button class="btn-hud" id="btn-menu-toggle">≡ 選單</button>
+    </div>
+    <div class="menu-drawer" id="menu-drawer">
+      <button class="btn-hud" id="btn-gyro">陀螺儀: 關</button>
+      <button class="btn-hud" id="btn-cal" style="display:none;">校正水平</button>
+      <button class="btn-hud" id="btn-auto">自動油門: 關</button>
+      <button class="btn-hud" id="btn-next-spawn" title="跳到賽道其他路面位置">換落點</button>
+      <button class="btn-hud" id="btn-set-start" title="把目前位置設為起跑點">設為起點</button>
+      <button class="btn-hud" id="btn-mute">音效: 開</button>
+      <button class="btn-hud" id="btn-reset">重設起跑</button>
+      <button class="btn-hud" id="btn-garage">車庫換車</button>
+    </div>
+  </div>
+</div>
+
+<div class="f125-delta" id="f125-delta">
+  <div class="f125-delta-lbl" id="hud-track-name">SHANGHAI · DELTA</div>
+  <div class="f125-delta-val" id="f125-delta-val">TIME TRIAL</div>
+</div>
+
+<div class="rotate-banner">建議將 iPhone 15 Pro 橫向握持，獲得最佳視野與手感</div>
+<div class="toast" id="toast"></div>
+
+<div class="hud-card telemetry">
+  <svg class="f125-dial-svg" viewBox="0 0 244 112" aria-hidden="true">
+    <!-- Outer RPM Track -->
+    <path d="M 24 100 A 98 98 0 0 1 220 100" fill="none" stroke="rgba(255,255,255,0.12)" stroke-width="7" stroke-linecap="butt"/>
+    <!-- Dynamic RPM Fill Arc (pathLength=100) -->
+    <path id="f125-rpm-arc" d="M 24 100 A 98 98 0 0 1 220 100" fill="none" stroke="#00e676" stroke-width="7" stroke-linecap="butt" pathLength="100" stroke-dasharray="100" stroke-dashoffset="100"/>
+    <!-- Left Brake Arc Track & Fill -->
+    <path d="M 38 100 A 84 84 0 0 1 82 26" fill="none" stroke="rgba(255,255,255,0.08)" stroke-width="4"/>
+    <path id="f125-brk-arc" d="M 38 100 A 84 84 0 0 1 82 26" fill="none" stroke="#e10600" stroke-width="4" pathLength="100" stroke-dasharray="100" stroke-dashoffset="100"/>
+    <!-- Right Throttle Arc Track & Fill -->
+    <path d="M 206 100 A 84 84 0 0 0 162 26" fill="none" stroke="rgba(255,255,255,0.08)" stroke-width="4"/>
+    <path id="f125-thr-arc" d="M 206 100 A 84 84 0 0 0 162 26" fill="none" stroke="#00e676" stroke-width="4" pathLength="100" stroke-dasharray="100" stroke-dashoffset="100"/>
+  </svg>
+  <div class="f125-dial-center">
+    <div class="f125-gear-row">
+      <div class="f125-drs" id="hud-drs">DRS</div>
+      <div class="f125-gear" id="hud-gear">1</div>
+      <div class="f125-ers-tag" id="f125-ers-pct">100%</div>
+    </div>
+    <div class="f125-speed-row">
+      <div class="f125-speed" id="hud-speed">0</div>
+      <div class="f125-unit">KM/H</div>
+    </div>
+    <div class="f125-ers-bar-wrap"><div class="f125-ers-fill" id="f125-ers-fill"></div></div>
+  </div>
+  <div class="rpm-strip" id="rpm-strip"></div>
+  <div class="pedal-bars">
+    <div class="pbar-track"><div class="pbar-fill brk" id="bar-brk"></div></div>
+    <div class="pbar-track"><div class="pbar-fill thr" id="bar-thr"></div></div>
+  </div>
+</div>
+
+<div class="touch-left">
+  <button class="touch-btn" id="t-left">◀</button>
+  <button class="touch-btn" id="t-right">▶</button>
+</div>
+<div class="touch-right">
+  <button class="touch-btn brk-btn" id="t-brake">煞車</button>
+  <div class="right-col">
+    <button class="touch-btn drs-thumb" id="btn-drs">DRS</button>
+    <button class="touch-btn thr-btn" id="t-gas">油門</button>
+  </div>
+</div>
+
+<div class="modal-backdrop" id="garage-modal">
+  <div class="modal-card">
+    <div class="modal-title">F1® 25 風格 · 2026 真實上海賽道 GLB（iPhone 15 Pro）</div>
+    <div class="modal-sub">
+      不生成假賽道，直接載入你的 <strong>shanghai_international_circuit_2018_layout.glb</strong> 並使用 3D 射線貼地物理沿真實賽道高低起伏行駛。
+    </div>
+
+    <div class="track-box">
+      <div class="track-status" id="track-status">
+        <strong>賽道來源</strong>：預設自動讀取 <code>./assets/track/shanghai_international_circuit_2018_layout.glb</code>，或點右側直接從 iPhone「檔案」選取 `.glb`。
+      </div>
+      <input type="file" id="track-file-input" accept=".glb,.gltf" style="display:none;">
+      <button type="button" class="btn-sec" id="btn-pick-track">從手機選取賽道 GLB</button>
+    </div>
+
+    <div class="car-grid" id="car-grid"></div>
+    <div style="display:flex;gap:8px;margin-top:8px;"><button type="button" class="btn-sec" id="btn-rev-test" style="flex:0 0 auto;padding:12px 14px;border-radius:12px;font-weight:700;font-size:13px;">試聽此車 2026 聲浪</button><button class="btn-primary" id="btn-start" style="margin-top:0;flex:1;">GO TO TRACK · 載入出發</button></div>
+  </div>
+</div>
+
+<script type="module">
+import * as THREE from 'three';
+import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
+import { DRACOLoader } from 'three/addons/loaders/DRACOLoader.js';
+import { RGBELoader } from 'three/addons/loaders/RGBELoader.js';
+
+const DEFAULT_TRACK_URL = './assets/track/shanghai_international_circuit_2018_layout.glb';
+const DEFAULT_SHANGHAI_SPAWN = { x: -271.5, y: 61.52, z: 518.4, heading: -1.346 };
+const CARS = [
+  { id: 'rb22', name: 'Red Bull RB22', code: '#03 · Red Bull Ford DM01', hex: '#1d4ed8', file: './assets/cars/2026_redbull_rb22.glb' },
+  { id: 'sf26', name: 'Ferrari SF-26', code: '#16 · Ferrari 2026 PU', hex: '#dc0000', file: './assets/cars/2026_ferrari_sf-26.glb' },
+  { id: 'mcl40', name: 'McLaren MCL40', code: '#04 · Mercedes-AMG 2026', hex: '#ff8000', file: './assets/cars/2026_mclaren_mcl40.glb' },
+  { id: 'w17', name: 'Mercedes W17', code: '#63 · Mercedes-AMG 2026', hex: '#00d2be', file: './assets/cars/2026_mercedes_w17.glb' },
+  { id: 'amr26', name: 'Aston Martin AMR26', code: '#14 · Honda RA626H', hex: '#006f62', file: './assets/cars/2026_aston_martin_amr26.glb' },
+  { id: 'r26', name: 'Audi R26', code: '#27 · Audi 2026 PU', hex: '#ef4444', file: './assets/cars/2026_audi_r26.glb' },
+  { id: 'mac26', name: 'Cadillac MAC-26', code: '#11 · Ferrari 2026 PU', hex: '#d4af37', file: './assets/cars/2026_cadillac_mac-26.glb' }
+];
+
+const CAM_NAMES = ['T-Cam', '追尾', '駕駛艙'];
+let selectedIdx = 0;
+let activeCarId = null;
+let customTrackBlobUrl = null;
+let trackLoaded = false;
+let camMode = 0;
+let isPaused = true;
+let isMuted = false;
+let autoThrottle = false;
+let gyroEnabled = false;
+let gyroRawTilt = 0;
+let gyroZeroOffset = 0;
+let gyroSteer = 0;
+
+const touch = { up: false, down: false, left: false, right: false };
+
+const rpmStrip = document.getElementById('rpm-strip');
+for (let i = 0; i < 15; i++) { const d = document.createElement('div'); d.className = 'rpm-led'; rpmStrip.appendChild(d); }
+const rpmLeds = Array.from(rpmStrip.children);
+
+function showToast(msg) {
+  const t = document.getElementById('toast');
+  t.textContent = msg; t.classList.add('show');
+  clearTimeout(t._timer);
+  t._timer = setTimeout(() => t.classList.remove('show'), 2200);
+}
+function setLoader(show, title = '', pct = 0, sub = '') {
+  document.getElementById('loader').classList.toggle('hidden', !show);
+  if (title) document.getElementById('loader-title').textContent = title;
+  document.getElementById('loader-bar').style.width = pct + '%';
+  if (sub) document.getElementById('loader-sub').textContent = sub;
+}
+function formatTime(sec) {
+  if (!isFinite(sec) || sec <= 0) return '0:00.000';
+  return `${Math.floor(sec / 60)}:${String(Math.floor(sec % 60)).padStart(2, '0')}.${String(Math.floor((sec * 1000) % 1000)).padStart(3, '0')}`;
+}
+function getBestLap() { try { return parseFloat(localStorage.getItem('f1_2026_shanghai_glb_best')) || 0; } catch { return 0; } }
+function saveBestLap(v) { try { localStorage.setItem('f1_2026_shanghai_glb_best', String(v)); } catch {} }
+function getSavedSpawn() { try { return JSON.parse(localStorage.getItem('f1_2026_shanghai_glb_spawn') || 'null'); } catch { return null; } }
+function saveCustomSpawn(pos, heading) {
+  try { localStorage.setItem('f1_2026_shanghai_glb_spawn', JSON.stringify({ x: pos.x, y: pos.y, z: pos.z, heading })); } catch {}
+}
+
+// --- 2026 F1 5-Manufacturer Multi-Layer Power Unit Audio Engine (No MGU-H + 350kW MGU-K) ---
+const PU_PROFILES = {
+  rb22:  { pu: 'Red Bull Ford DM01',     baseMult: 1.03, harmRatio: 2.00, subGain: 0.34, f1: 1050, f2: 2350, q1: 2.6, drive: 22, turboPitch: 1.08, turboGain: 0.022, mgukPitch: 1.12, mgukGain: 0.024, overrun: 0.55 },
+  sf26:  { pu: 'Ferrari 2026 PU',        baseMult: 1.08, harmRatio: 2.01, subGain: 0.26, f1: 1280, f2: 2850, q1: 3.1, drive: 18, turboPitch: 1.15, turboGain: 0.020, mgukPitch: 1.04, mgukGain: 0.019, overrun: 0.42 },
+  mac26: { pu: 'Ferrari 2026 (客戶調校)', baseMult: 1.05, harmRatio: 1.99, subGain: 0.32, f1: 1160, f2: 2600, q1: 2.8, drive: 20, turboPitch: 1.10, turboGain: 0.024, mgukPitch: 1.02, mgukGain: 0.020, overrun: 0.48 },
+  w17:   { pu: 'Mercedes-AMG 2026 PU',   baseMult: 0.96, harmRatio: 1.50, subGain: 0.44, f1: 780,  f2: 1950, q1: 2.2, drive: 15, turboPitch: 0.96, turboGain: 0.021, mgukPitch: 1.18, mgukGain: 0.025, overrun: 0.35 },
+  mcl40: { pu: 'Mercedes-AMG (客戶調校)', baseMult: 0.99, harmRatio: 1.51, subGain: 0.38, f1: 870,  f2: 2150, q1: 2.4, drive: 17, turboPitch: 1.02, turboGain: 0.025, mgukPitch: 1.15, mgukGain: 0.023, overrun: 0.44 },
+  amr26: { pu: 'Honda RA626H',           baseMult: 1.04, harmRatio: 2.00, subGain: 0.42, f1: 960,  f2: 2550, q1: 3.0, drive: 32, turboPitch: 1.05, turboGain: 0.023, mgukPitch: 1.06, mgukGain: 0.020, overrun: 0.95 },
+  r26:   { pu: 'Audi 2026 PU',           baseMult: 1.00, harmRatio: 1.98, subGain: 0.40, f1: 910,  f2: 2400, q1: 2.9, drive: 28, turboPitch: 1.12, turboGain: 0.028, mgukPitch: 1.20, mgukGain: 0.026, overrun: 0.68 }
+};
+
+let audioCtx = null, masterGain = null, v6Osc1 = null, v6Osc2 = null, subOsc = null;
+let v6Shaper = null, formant1 = null, formant2 = null, subGainNode = null;
+let turboOsc = null, turboGainNode = null, mgukOsc = null, mgukGainNode = null;
+let overrunNoise = null, overrunFilter = null, overrunGainNode = null;
+let currentPuId = 'rb22';
+let lastAudioGear = 1;
+let shiftCutUntil = 0;
+let revTestTimer = null;
+let revTestActive = false;
+
+function makeDistortionCurve(amount) {
+  const n = 256, curve = new Float32Array(n);
+  for (let i = 0; i < n; i++) {
+    const x = (i * 2) / n - 1;
+    curve[i] = Math.tanh(x * (1 + amount * 0.14));
+  }
+  return curve;
+}
+
+function initAudio() {
+  const AC = window.AudioContext || window.webkitAudioContext;
+  if (!AC) return;
+  if (!audioCtx) {
+    audioCtx = new AC();
+    masterGain = audioCtx.createGain();
+    masterGain.gain.value = 0.0001;
+    masterGain.connect(audioCtx.destination);
+
+    // Layer 1 & 2: V6 firing harmonics + nonlinear exhaust saturation + dual formant
+    v6Shaper = audioCtx.createWaveShaper();
+    v6Shaper.curve = makeDistortionCurve(22);
+    formant1 = audioCtx.createBiquadFilter(); formant1.type = 'bandpass'; formant1.frequency.value = 1000; formant1.Q.value = 2.5;
+    formant2 = audioCtx.createBiquadFilter(); formant2.type = 'peaking'; formant2.frequency.value = 2400; formant2.Q.value = 2.0; formant2.gain.value = 5;
+
+    v6Osc1 = audioCtx.createOscillator(); v6Osc1.type = 'sawtooth';
+    v6Osc2 = audioCtx.createOscillator(); v6Osc2.type = 'triangle';
+    const v6Mix = audioCtx.createGain(); v6Mix.gain.value = 0.55;
+    v6Osc1.connect(v6Mix); v6Osc2.connect(v6Mix);
+    v6Mix.connect(v6Shaper); v6Shaper.connect(formant1); formant1.connect(formant2); formant2.connect(masterGain);
+
+    // Layer 3: Sub-crankshaft rumble
+    subOsc = audioCtx.createOscillator(); subOsc.type = 'sine';
+    subGainNode = audioCtx.createGain(); subGainNode.gain.value = 0.35;
+    subOsc.connect(subGainNode); subGainNode.connect(masterGain);
+
+    // Layer 4: No-MGU-H Turbo spool / wastegate whistle
+    turboOsc = audioCtx.createOscillator(); turboOsc.type = 'sine';
+    turboGainNode = audioCtx.createGain(); turboGainNode.gain.value = 0.0001;
+    turboOsc.connect(turboGainNode); turboGainNode.connect(masterGain);
+
+    // Layer 5: 350kW MGU-K Electric Motor / Regen Whine
+    mgukOsc = audioCtx.createOscillator(); mgukOsc.type = 'triangle';
+    mgukGainNode = audioCtx.createGain(); mgukGainNode.gain.value = 0.0001;
+    mgukOsc.connect(mgukGainNode); mgukGainNode.connect(masterGain);
+
+    // Layer 6: Off-throttle overrun crackle & Honda-style downshift bark
+    const bufLen = audioCtx.sampleRate * 1.5;
+    const noiseBuf = audioCtx.createBuffer(1, bufLen, audioCtx.sampleRate);
+    const data = noiseBuf.getChannelData(0);
+    for (let i = 0; i < bufLen; i++) data[i] = (Math.random() * 2 - 1);
+    overrunNoise = audioCtx.createBufferSource();
+    overrunNoise.buffer = noiseBuf;
+    overrunNoise.loop = true;
+    overrunFilter = audioCtx.createBiquadFilter(); overrunFilter.type = 'bandpass'; overrunFilter.frequency.value = 260; overrunFilter.Q.value = 3.2;
+    overrunGainNode = audioCtx.createGain(); overrunGainNode.gain.value = 0.0001;
+    overrunNoise.connect(overrunFilter); overrunFilter.connect(overrunGainNode); overrunGainNode.connect(masterGain);
+
+    v6Osc1.start(); v6Osc2.start(); subOsc.start(); turboOsc.start(); mgukOsc.start(); overrunNoise.start();
+    setAudioProfile(currentPuId);
+  }
+  if (audioCtx.state === 'suspended') audioCtx.resume();
+}
+
+function setAudioProfile(carId) {
+  currentPuId = PU_PROFILES[carId] ? carId : 'rb22';
+  if (!audioCtx || !v6Shaper) return;
+  const p = PU_PROFILES[currentPuId];
+  v6Shaper.curve = makeDistortionCurve(p.drive);
+  formant1.Q.setTargetAtTime(p.q1, audioCtx.currentTime, 0.05);
+  subGainNode.gain.setTargetAtTime(p.subGain, audioCtx.currentTime, 0.05);
+}
+
+function triggerShiftTransient(isUpshift) {
+  if (!audioCtx || !masterGain || isMuted) return;
+  const now = audioCtx.currentTime;
+  if (isUpshift) {
+    shiftCutUntil = now + 0.048;
+    masterGain.gain.cancelScheduledValues(now);
+    masterGain.gain.setTargetAtTime(0.018, now, 0.008);
+  } else {
+    // Downshift exhaust bark & blip
+    const p = PU_PROFILES[currentPuId] || PU_PROFILES.rb22;
+    overrunGainNode.gain.setTargetAtTime(0.11 * p.overrun, now, 0.012);
+    overrunGainNode.gain.setTargetAtTime(0.0001, now + 0.09, 0.06);
+  }
+}
+
+function updateEngineAudio(rpmNorm, thr, brk = 0, kmh = 0, gear = 1) {
+  if (!audioCtx || !masterGain) return;
+  const now = audioCtx.currentTime;
+  if (isMuted || (isPaused && !revTestActive)) {
+    masterGain.gain.setTargetAtTime(0.0001, now, 0.06);
+    return;
+  }
+  if (typeof gear === 'number' && gear !== lastAudioGear) {
+    if (!revTestActive) triggerShiftTransient(gear > lastAudioGear);
+    lastAudioGear = gear;
+  }
+  const p = PU_PROFILES[currentPuId] || PU_PROFILES.rb22;
+  const rpm = 4200 + rpmNorm * 9000;
+  const fFire = (rpm / 20) * p.baseMult; // 1.6L V6 3 firings/rev
+
+  v6Osc1.frequency.setTargetAtTime(fFire, now, 0.022);
+  v6Osc2.frequency.setTargetAtTime(fFire * p.harmRatio, now, 0.022);
+  subOsc.frequency.setTargetAtTime(fFire * 0.5, now, 0.025);
+
+  formant1.frequency.setTargetAtTime(p.f1 + rpmNorm * 520, now, 0.035);
+  formant2.frequency.setTargetAtTime(p.f2 + rpmNorm * 650, now, 0.035);
+
+  // No-MGU-H turbo spool whistle
+  const fTurbo = (1750 + rpmNorm * 2700) * p.turboPitch;
+  turboOsc.frequency.setTargetAtTime(fTurbo, now, 0.05);
+  turboGainNode.gain.setTargetAtTime(p.turboGain * (0.25 + thr * 0.95) * (0.3 + rpmNorm * 0.7), now, 0.06);
+
+  // 350kW MGU-K electric deployment + braking regen whine
+  const spdNorm = Math.min(1, kmh / 335);
+  const fMguk = (850 + spdNorm * 3100) * p.mgukPitch;
+  mgukOsc.frequency.setTargetAtTime(fMguk, now, 0.04);
+  const mgukLevel = p.mgukGain * (0.15 + thr * spdNorm * 0.85 + brk * spdNorm * 1.15);
+  mgukGainNode.gain.setTargetAtTime(mgukLevel, now, 0.05);
+
+  // Off-throttle overrun crackle & bark
+  const isOverrun = thr < 0.1 && rpmNorm > 0.25;
+  overrunFilter.frequency.setTargetAtTime(190 + rpmNorm * 340, now, 0.03);
+  const pulse = isOverrun ? (0.55 + 0.45 * Math.sin(now * 210)) : 0;
+  overrunGainNode.gain.setTargetAtTime(isOverrun ? (0.075 * p.overrun * (0.5 + brk * 0.7) * pulse) : 0.0001, now, 0.025);
+
+  if (now >= shiftCutUntil) {
+    const vol = 0.055 + thr * 0.075 + rpmNorm * 0.045;
+    masterGain.gain.setTargetAtTime(vol, now, 0.04);
+  }
+}
+
+function stopRevTest() {
+  if (revTestTimer) { clearInterval(revTestTimer); revTestTimer = null; }
+  revTestActive = false;
+  const btn = document.getElementById('btn-rev-test');
+  if (btn) btn.textContent = '試聽此車 2026 聲浪';
+  if (audioCtx && masterGain && isPaused) masterGain.gain.setTargetAtTime(0.0001, audioCtx.currentTime, 0.06);
+}
+
+function runRevTest(carId, carName) {
+  initAudio();
+  setAudioProfile(carId);
+  if (revTestActive) { stopRevTest(); return; }
+  isMuted = false;
+  const muteBtn = document.getElementById('btn-mute');
+  if (muteBtn) muteBtn.textContent = '音效: 開';
+  revTestActive = true;
+  const btn = document.getElementById('btn-rev-test');
+  const p = PU_PROFILES[carId] || PU_PROFILES.rb22;
+  if (btn) btn.textContent = '停止試聽 (' + p.pu + ')';
+  showToast('正在試聽 ' + carName + ' · ' + p.pu);
+
+  const startMs = performance.now();
+  let prevG = 1;
+  revTestTimer = setInterval(() => {
+    const t = (performance.now() - startMs) / 1000;
+    if (t >= 4.6 || !isPaused) { stopRevTest(); return; }
+    let rpmNorm = 0.2, thr = 1, brk = 0, kmh = 80, g = 1;
+    if (t < 0.9)      { g = 1; rpmNorm = 0.20 + (t / 0.9) * 0.78; kmh = 50 + (t / 0.9) * 85; }
+    else if (t < 1.7) { g = 2; rpmNorm = 0.56 + ((t - 0.9) / 0.8) * 0.42; kmh = 135 + ((t - 0.9) / 0.8) * 55; }
+    else if (t < 2.5) { g = 3; rpmNorm = 0.62 + ((t - 1.7) / 0.8) * 0.36; kmh = 190 + ((t - 1.7) / 0.8) * 55; }
+    else if (t < 3.2) { g = 4; rpmNorm = 0.66 + ((t - 2.5) / 0.7) * 0.32; kmh = 245 + ((t - 2.5) / 0.7) * 50; }
+    else if (t < 3.7) { g = 3; thr = 0; brk = 1; rpmNorm = 0.86 - ((t - 3.2) / 0.5) * 0.38; kmh = 285 - ((t - 3.2) / 0.5) * 90; }
+    else if (t < 4.2) { g = 2; thr = 0; brk = 1; rpmNorm = 0.76 - ((t - 3.7) / 0.5) * 0.36; kmh = 195 - ((t - 3.7) / 0.5) * 85; }
+    else              { g = 1; thr = 0; brk = 1; rpmNorm = 0.58 - ((t - 4.2) / 0.4) * 0.42; kmh = 110 - ((t - 4.2) / 0.4) * 70; }
+    if (g !== prevG) { triggerShiftTransient(g > prevG); prevG = g; }
+    updateEngineAudio(Math.max(0.12, Math.min(1, rpmNorm)), thr, brk, kmh, g);
+  }, 30);
+}
+
+// --- Three.js Scene tuned for iPhone 15 Pro ---
+const scene = new THREE.Scene();
+scene.fog = new THREE.FogExp2(0xa5c9eb, 0.00028);
+
+const camera = new THREE.PerspectiveCamera(64, window.innerWidth / window.innerHeight, 0.12, 4500);
+const renderer = new THREE.WebGLRenderer({ antialias: true, preserveDrawingBuffer: !!navigator.webdriver, powerPreference: 'high-performance' });
+renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2.0));
+renderer.setSize(window.innerWidth, window.innerHeight);
+renderer.shadowMap.enabled = true;
+renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+renderer.toneMapping = THREE.ACESFilmicToneMapping;
+renderer.toneMappingExposure = 1.08;
+document.getElementById('canvas-wrap').appendChild(renderer.domElement);
+
+const pmrem = new THREE.PMREMGenerator(renderer);
+new RGBELoader().load('./assets/sky/aristea_wreck_puresky_2k.hdr', (hdrTex) => {
+  hdrTex.mapping = THREE.EquirectangularReflectionMapping;
+  scene.background = hdrTex;
+  scene.environment = pmrem.fromEquirectangular(hdrTex).texture;
+  pmrem.dispose();
+}, undefined, () => { scene.background = new THREE.Color(0x8bbce8); });
+
+scene.add(new THREE.HemisphereLight(0xe0f2fe, 0x3b4d32, 0.75));
+
+const sunLight = new THREE.DirectionalLight(0xfff7e6, 1.85);
+sunLight.position.set(160, 260, 120);
+sunLight.castShadow = true;
+sunLight.shadow.mapSize.set(2048, 2048);
+sunLight.shadow.camera.near = 15; sunLight.shadow.camera.far = 360;
+const sc = 38;
+sunLight.shadow.camera.left = -sc; sunLight.shadow.camera.right = sc;
+sunLight.shadow.camera.top = sc; sunLight.shadow.camera.bottom = -sc;
+scene.add(sunLight); scene.add(sunLight.target);
+
+// --- Track GLB Loader + Fast 2D Spatial Ground Grid ---
+const trackRoot = new THREE.Group();
+scene.add(trackRoot);
+const gltfLoader = new GLTFLoader();
+const dracoLoader = new DRACOLoader();
+dracoLoader.setDecoderPath('./assets/draco/');
+gltfLoader.setDRACOLoader(dracoLoader);
+
+let trackMeshes = [];
+let roadCandidates = [];
+let spawnIdx = 0;
+
+const GRID_CELL = 16;
+let groundTris = new Float32Array(0);
+let groundTriCount = 0;
+let groundGrid = new Map();
+
+function cellKey(cx, cz) {
+  return (cx + 4096) * 8192 + (cz + 4096);
+}
+
+function buildGroundGrid(model) {
+  groundGrid = new Map();
+  let cap = 65536;
+  let buf = new Float32Array(cap * 9);
+  let count = 0;
+
+  model.traverse((obj) => {
+    if (!obj.isMesh || !obj.geometry) return;
+    const geom = obj.geometry;
+    const pos = geom.attributes.position;
+    if (!pos) return;
+    const idx = geom.index;
+    const triCount = idx ? ((idx.count / 3) | 0) : ((pos.count / 3) | 0);
+    const m = obj.matrixWorld.elements;
+    const m0 = m[0], m1 = m[1], m2 = m[2];
+    const m4 = m[4], m5 = m[5], m6 = m[6];
+    const m8 = m[8], m9 = m[9], m10 = m[10];
+    const m12 = m[12], m13 = m[13], m14 = m[14];
+
+    for (let t = 0; t < triCount; t++) {
+      const b = t * 3;
+      const i0 = idx ? idx.getX(b) : b;
+      const i1 = idx ? idx.getX(b + 1) : b + 1;
+      const i2 = idx ? idx.getX(b + 2) : b + 2;
+
+      const x0 = pos.getX(i0), y0 = pos.getY(i0), z0 = pos.getZ(i0);
+      const x1 = pos.getX(i1), y1 = pos.getY(i1), z1 = pos.getZ(i1);
+      const x2 = pos.getX(i2), y2 = pos.getY(i2), z2 = pos.getZ(i2);
+
+      const ax = m0 * x0 + m4 * y0 + m8 * z0 + m12;
+      const ay = m1 * x0 + m5 * y0 + m9 * z0 + m13;
+      const az = m2 * x0 + m6 * y0 + m10 * z0 + m14;
+
+      const bx = m0 * x1 + m4 * y1 + m8 * z1 + m12;
+      const by = m1 * x1 + m5 * y1 + m9 * z1 + m13;
+      const bz = m2 * x1 + m6 * y1 + m10 * z1 + m14;
+
+      const cx = m0 * x2 + m4 * y2 + m8 * z2 + m12;
+      const cy = m1 * x2 + m5 * y2 + m9 * z2 + m13;
+      const cz = m2 * x2 + m6 * y2 + m10 * z2 + m14;
+
+      const abx = bx - ax, aby = by - ay, abz = bz - az;
+      const acx = cx - ax, acy = cy - ay, acz = cz - az;
+      const nx = aby * acz - abz * acy;
+      const ny = abz * acx - abx * acz;
+      const nz = abx * acy - aby * acx;
+      const lenSq = nx * nx + ny * ny + nz * nz;
+      if (ny <= 0 || lenSq < 0.0016 || ny * ny < 0.5184 * lenSq) continue;
+
+      if (count >= cap) {
+        cap *= 2;
+        const next = new Float32Array(cap * 9);
+        next.set(buf);
+        buf = next;
+      }
+      const o = count * 9;
+      buf[o] = ax; buf[o + 1] = ay; buf[o + 2] = az;
+      buf[o + 3] = bx; buf[o + 4] = by; buf[o + 5] = bz;
+      buf[o + 6] = cx; buf[o + 7] = cy; buf[o + 8] = cz;
+
+      const minX = ax < bx ? (ax < cx ? ax : cx) : (bx < cx ? bx : cx);
+      const maxX = ax > bx ? (ax > cx ? ax : cx) : (bx > cx ? bx : cx);
+      const minZ = az < bz ? (az < cz ? az : cz) : (bz < cz ? bz : cz);
+      const maxZ = az > bz ? (az > cz ? az : cz) : (bz > cz ? bz : cz);
+      const gx0 = Math.floor(minX / GRID_CELL), gx1 = Math.floor(maxX / GRID_CELL);
+      const gz0 = Math.floor(minZ / GRID_CELL), gz1 = Math.floor(maxZ / GRID_CELL);
+      for (let gx = gx0; gx <= gx1; gx++) {
+        for (let gz = gz0; gz <= gz1; gz++) {
+          const k = cellKey(gx, gz);
+          let arr = groundGrid.get(k);
+          if (!arr) { arr = []; groundGrid.set(k, arr); }
+          arr.push(count);
+        }
+      }
+      count++;
+    }
+  });
+
+  groundTris = buf.subarray(0, count * 9);
+  groundTriCount = count;
+}
+
+function sampleGroundHeight(x, z, refY, maxUp = 1.6, maxDown = 2.8) {
+  if (groundTriCount === 0) return null;
+  const bucket = groundGrid.get(cellKey(Math.floor(x / GRID_CELL), Math.floor(z / GRID_CELL)));
+  if (!bucket || bucket.length === 0) return null;
+
+  let bestY = null;
+  let bestDist = Infinity;
+  const hasRef = refY !== null && refY !== undefined;
+
+  for (let i = 0; i < bucket.length; i++) {
+    const o = bucket[i] * 9;
+    const ax = groundTris[o], ay = groundTris[o + 1], az = groundTris[o + 2];
+    const bx = groundTris[o + 3], by = groundTris[o + 4], bz = groundTris[o + 5];
+    const cx = groundTris[o + 6], cy = groundTris[o + 7], cz = groundTris[o + 8];
+
+    const v0x = cx - ax, v0z = cz - az;
+    const v1x = bx - ax, v1z = bz - az;
+    const v2x = x - ax, v2z = z - az;
+    const den = v0x * v1z - v1x * v0z;
+    if (Math.abs(den) < 1e-8) continue;
+    const invDen = 1 / den;
+    const u = (v2x * v1z - v1x * v2z) * invDen;
+    if (u < -0.002 || u > 1.002) continue;
+    const v = (v0x * v2z - v2x * v0z) * invDen;
+    if (v < -0.002 || u + v > 1.002) continue;
+
+    const y = ay + u * (cy - ay) + v * (by - ay);
+    if (hasRef) {
+      if (y <= refY + maxUp && y >= refY - maxDown) {
+        const d = Math.abs(y - refY);
+        if (d < bestDist) { bestDist = d; bestY = y; }
+      }
+    } else if (bestY === null || y > bestY) {
+      bestY = y;
+    }
+  }
+  return bestY;
+}
+
+function disposeGroup(group) {
+  group.traverse((obj) => {
+    if (obj.isMesh) {
+      if (obj.geometry) obj.geometry.dispose();
+      const mats = Array.isArray(obj.material) ? obj.material : [obj.material];
+      mats.forEach((m) => {
+        if (!m) return;
+        for (const k of Object.keys(m)) if (m[k] && m[k].isTexture) m[k].dispose();
+        m.dispose();
+      });
+    }
+  });
+  while (group.children.length) group.remove(group.children[0]);
+}
+
+function loadTrackGLB(url) {
+  return new Promise((resolve, reject) => {
+    setLoader(true, '載入上海國際賽道 GLB ...', 5, '正在讀取真實賽道模型並建立貼地碰撞');
+    disposeGroup(trackRoot);
+    trackMeshes = [];
+    roadCandidates = [];
+
+    gltfLoader.load(
+      url,
+      (gltf) => {
+        const model = gltf.scene;
+        const box = new THREE.Box3().setFromObject(model);
+        const size = new THREE.Vector3();
+        box.getSize(size);
+        const maxSpan = Math.max(size.x, size.z);
+        // If exported in km or mm instead of meters, normalize to ~1650m Shanghai span
+        if (maxSpan > 0 && (maxSpan < 250 || maxSpan > 8000)) {
+          const factor = 1650 / maxSpan;
+          model.scale.setScalar(factor);
+          model.updateMatrixWorld(true);
+          box.setFromObject(model);
+        }
+        const center = new THREE.Vector3();
+        box.getCenter(center);
+        model.position.x -= center.x;
+        model.position.z -= center.z;
+        model.position.y -= box.min.y;
+        model.updateMatrixWorld(true);
+
+        buildGroundGrid(model);
+
+        if (!customTrackBlobUrl) {
+          roadCandidates.push(new THREE.Vector3(DEFAULT_SHANGHAI_SPAWN.x, DEFAULT_SHANGHAI_SPAWN.y, DEFAULT_SHANGHAI_SPAWN.z));
+        }
+
+        const roadKeywords = ['road', 'asphalt', 'track', 'tarmac', 'pit', 'surface', 'racing'];
+        model.traverse((obj) => {
+          if (obj.isMesh) {
+            obj.receiveShadow = true;
+            trackMeshes.push(obj);
+            const nameStr = (obj.name + ' ' + (obj.material && obj.material.name ? obj.material.name : '')).toLowerCase();
+            if (roadKeywords.some(k => nameStr.includes(k))) {
+              const mb = new THREE.Box3().setFromObject(obj);
+              const mc = new THREE.Vector3(); mb.getCenter(mc);
+              roadCandidates.push(new THREE.Vector3(mc.x, mb.max.y + 4, mc.z));
+            }
+          }
+        });
+
+        const finalBox = new THREE.Box3().setFromObject(model);
+        const fSize = new THREE.Vector3(); finalBox.getSize(fSize);
+        for (let gx = -2; gx <= 2; gx++) {
+          for (let gz = -2; gz <= 2; gz++) {
+            const rx = gx * fSize.x * 0.16;
+            const rz = gz * fSize.z * 0.16;
+            const gy = sampleGroundHeight(rx, rz, null);
+            if (gy !== null) {
+              roadCandidates.push(new THREE.Vector3(rx, gy, rz));
+            }
+          }
+        }
+        if (roadCandidates.length === 0) {
+          roadCandidates.push(new THREE.Vector3(0, finalBox.max.y + 2, 0));
+        }
+
+        trackRoot.add(model);
+        trackLoaded = true;
+        setLoader(false);
+        resolve();
+      },
+      (xhr) => {
+        if (xhr.total > 0) {
+          const pct = Math.round((xhr.loaded / xhr.total) * 100);
+          setLoader(true, '載入上海國際賽道 GLB ...', pct, `${(xhr.loaded / 1048576).toFixed(1)} / ${(xhr.total / 1048576).toFixed(1)} MB`);
+        }
+      },
+      (err) => {
+        setLoader(false);
+        showToast('找不到 ./assets/track/shanghai_international_circuit_2018_layout.glb，請先放入檔案或點「從手機選取賽道 GLB」');
+        reject(err);
+      }
+    );
+  });
+}
+
+// --- Car GLB Loader (single car in VRAM) ---
+const carRoot = new THREE.Group();
+scene.add(carRoot);
+
+function loadSelectedCar(carInfo) {
+  if (activeCarId === carInfo.id && carRoot.children.length > 0) return Promise.resolve();
+  return new Promise((resolve, reject) => {
+    setLoader(true, `載入 ${carInfo.name} ...`, 5, '正在讀取最佳化 GLB 賽車');
+    disposeGroup(carRoot);
+    gltfLoader.load(
+      carInfo.file,
+      (gltf) => {
+        const model = gltf.scene;
+        model.traverse((obj) => {
+          if (obj.isMesh) {
+            obj.castShadow = true; obj.receiveShadow = true;
+            if (obj.material && 'envMapIntensity' in obj.material) obj.material.envMapIntensity = 1.25;
+          }
+        });
+        const box = new THREE.Box3().setFromObject(model);
+        model.position.y -= box.min.y;
+        carRoot.add(model);
+        activeCarId = carInfo.id;
+        document.getElementById('hud-car-name').textContent = carInfo.name.toUpperCase();
+        document.getElementById('hud-team-bar').style.background = carInfo.hex;
+        setLoader(false);
+        resolve();
+      },
+      (xhr) => {
+        if (xhr.total > 0) {
+          const pct = Math.round((xhr.loaded / xhr.total) * 100);
+          setLoader(true, `載入 ${carInfo.name} ...`, pct, `${(xhr.loaded / 1048576).toFixed(1)} / ${(xhr.total / 1048576).toFixed(1)} MB`);
+        }
+      },
+      (err) => { setLoader(false); showToast('載入賽車失敗'); reject(err); }
+    );
+  });
+}
+
+// --- Physics & Spatial Ground Following ---
+const groundRay = new THREE.Raycaster();
+const downVec = new THREE.Vector3(0, -1, 0);
+const carState = {
+  pos: new THREE.Vector3(), startPos: new THREE.Vector3(),
+  heading: 0, startHeading: 0, speed: 0, steerAngle: 0, drsOpen: false,
+  lapTime: 0, lapNum: 1, bestLap: getBestLap(), leftStart: false
+};
+
+function snapCamera() {
+  const sinH = Math.sin(carState.heading), cosH = Math.cos(carState.heading);
+  if (camMode === 0) {
+    camera.position.set(carState.pos.x - sinH * 0.45, carState.pos.y + 1.48, carState.pos.z - cosH * 0.45);
+    camera.lookAt(carState.pos.x + sinH * 28, carState.pos.y + 0.72, carState.pos.z + cosH * 28);
+  } else if (camMode === 1) {
+    camera.position.set(carState.pos.x - sinH * 7.2, carState.pos.y + 2.55, carState.pos.z - cosH * 7.2);
+    camera.lookAt(carState.pos.x + sinH * 14, carState.pos.y + 0.9, carState.pos.z + cosH * 14);
+  } else {
+    camera.position.set(carState.pos.x + sinH * 0.25, carState.pos.y + 0.92, carState.pos.z + cosH * 0.25);
+    camera.lookAt(carState.pos.x + sinH * 30, carState.pos.y + 0.72, carState.pos.z + cosH * 30);
+  }
+}
+
+function placeCarAt(pt, heading = 0) {
+  let y = sampleGroundHeight(pt.x, pt.z, pt.y, 2.5, 5.0);
+  if (y === null && trackMeshes.length) {
+    groundRay.set(new THREE.Vector3(pt.x, pt.y + 10, pt.z), downVec);
+    const hits = groundRay.intersectObjects(trackMeshes, false);
+    if (hits.length) y = hits[0].point.y;
+  }
+  if (y === null) y = pt.y;
+  carState.pos.set(pt.x, y, pt.z);
+  carState.heading = heading;
+  carState.speed = 0; carState.steerAngle = 0; carState.drsOpen = false;
+  carState.lapTime = 0; carState.leftStart = false;
+  carRoot.position.copy(carState.pos);
+  carRoot.rotation.y = carState.heading;
+  snapCamera();
+}
+
+function resetToStart() {
+  const saved = getSavedSpawn();
+  if (saved) {
+    carState.startPos.set(saved.x, saved.y, saved.z);
+    carState.startHeading = saved.heading || 0;
+  } else if (!customTrackBlobUrl) {
+    carState.startPos.set(DEFAULT_SHANGHAI_SPAWN.x, DEFAULT_SHANGHAI_SPAWN.y, DEFAULT_SHANGHAI_SPAWN.z);
+    carState.startHeading = DEFAULT_SHANGHAI_SPAWN.heading;
+  } else if (roadCandidates.length > 0) {
+    carState.startPos.copy(roadCandidates[spawnIdx % roadCandidates.length]);
+    carState.startHeading = 0;
+  }
+  placeCarAt(carState.startPos, carState.startHeading);
+}
+
+let lastTime = performance.now();
+const camTarget = new THREE.Vector3(), camLook = new THREE.Vector3();
+
+function loop(now) {
+  requestAnimationFrame(loop);
+  const dt = Math.min((now - lastTime) / 1000, 0.05);
+  lastTime = now;
+
+  if (!isPaused && trackLoaded) {
+    const brake = touch.down ? 1 : 0;
+    const throttle = (touch.up || (autoThrottle && !brake)) ? 1 : 0;
+    let steer = (touch.left ? 1 : 0) - (touch.right ? 1 : 0);
+    if (gyroEnabled && Math.abs(gyroSteer) > 0.035) steer = Math.max(-1, Math.min(1, steer + gyroSteer));
+    if (brake > 0.1) carState.drsOpen = false;
+
+    const maxSpeed = carState.drsOpen ? 96.5 : 88.5;
+    const accel = (carState.drsOpen ? 34 : 29) * (1 - Math.pow(Math.max(0, carState.speed) / maxSpeed, 1.55));
+    const drag = 0.16 * carState.speed + 1.6 * Math.sign(carState.speed);
+
+    if (throttle > 0) carState.speed += accel * dt;
+    if (brake > 0) carState.speed = carState.speed > 1.5 ? carState.speed - 56 * dt : Math.max(-14, carState.speed - 14 * dt);
+    carState.speed -= drag * dt;
+    if (Math.abs(carState.speed) < 0.08 && !throttle && !brake) carState.speed = 0;
+    carState.speed = Math.max(-14, Math.min(maxSpeed, carState.speed));
+
+    const speedFactor = Math.min(1, Math.abs(carState.speed) / 9);
+    const highSpeedDamp = 1 / (1 + Math.abs(carState.speed) * 0.022);
+    carState.steerAngle += (steer * 0.62 - carState.steerAngle) * Math.min(1, dt * 11);
+    carState.heading += carState.steerAngle * 2.45 * speedFactor * highSpeedDamp * (carState.speed >= 0 ? 1 : -1) * dt;
+
+    const nextX = carState.pos.x + Math.sin(carState.heading) * carState.speed * dt;
+    const nextZ = carState.pos.z + Math.cos(carState.heading) * carState.speed * dt;
+
+    let groundY = sampleGroundHeight(nextX, nextZ, carState.pos.y, 1.6, 2.8);
+    if (groundY === null && groundTriCount === 0 && trackMeshes.length) {
+      groundRay.set(new THREE.Vector3(nextX, carState.pos.y + 8, nextZ), downVec);
+      const hits = groundRay.intersectObjects(trackMeshes, false);
+      if (hits.length > 0 && Math.abs(hits[0].point.y - carState.pos.y) < 6) groundY = hits[0].point.y;
+    }
+    if (groundY !== null) {
+      carState.pos.x = nextX;
+      carState.pos.z = nextZ;
+      carState.pos.y += (groundY - carState.pos.y) * Math.min(1, dt * 18);
+    } else {
+      // Soft edge stop so car doesn't fall into void off the GLB edge
+      carState.speed *= 0.65;
+    }
+
+    // Distance-based lap timer relative to Start Point
+    if (carState.speed > 2 || carState.lapTime > 0) carState.lapTime += dt;
+    const distFromStart = Math.hypot(carState.pos.x - carState.startPos.x, carState.pos.z - carState.startPos.z);
+    if (distFromStart > 45) carState.leftStart = true;
+    if (carState.leftStart && distFromStart < 14 && carState.lapTime > 15) {
+      const fin = carState.lapTime;
+      if (carState.bestLap === 0 || fin < carState.bestLap) { carState.bestLap = fin; saveBestLap(fin); showToast('NEW BEST · ' + formatTime(fin)); }
+      else showToast('LAP ' + carState.lapNum + ' · ' + formatTime(fin));
+      carState.lapNum++; carState.lapTime = 0; carState.leftStart = false;
+    }
+
+    const kmh = Math.round(Math.abs(carState.speed) * 3.6);
+    const gear = carState.speed < -0.5 ? 'R' : Math.min(8, Math.max(1, Math.floor(kmh / 41) + 1));
+    const rpmNorm = Math.min(1, Math.max(0.15, (kmh - (typeof gear === 'number' ? (gear - 1) * 41 : 0)) / 44));
+    document.getElementById('hud-speed').textContent = kmh;
+    document.getElementById('hud-gear').textContent = gear;
+    document.getElementById('hud-lap').textContent = formatTime(carState.lapTime);
+    document.getElementById('hud-lap-num').textContent = carState.lapNum;
+    document.getElementById('hud-best').textContent = carState.bestLap ? formatTime(carState.bestLap) : '--:--.---';
+    document.getElementById('bar-thr').style.width = (throttle * 100) + '%';
+    document.getElementById('bar-brk').style.width = (brake * 100) + '%';
+    document.getElementById('hud-drs').className = 'f125-drs' + (carState.drsOpen ? ' open' : '');
+    document.getElementById('btn-drs').classList.toggle('open', carState.drsOpen);
+    const lit = Math.round(rpmNorm * 15);
+    for (let i = 0; i < 15; i++) rpmLeds[i].style.background = i < lit ? (i < 5 ? '#22c55e' : (i < 10 ? '#ef4444' : '#3b82f6')) : 'rgba(255,255,255,0.12)';
+
+    updateEngineAudio(rpmNorm, throttle, brake, kmh, gear);
+    updateF125Dial(rpmNorm, throttle, brake, dt, carState.lapTime, carState.bestLap);
+    carRoot.position.copy(carState.pos);
+    carRoot.rotation.y = carState.heading;
+  }
+
+  sunLight.position.set(carState.pos.x + 80, carState.pos.y + 140, carState.pos.z + 60);
+  sunLight.target.position.copy(carState.pos);
+  sunLight.target.updateMatrixWorld();
+
+  const sinH = Math.sin(carState.heading), cosH = Math.cos(carState.heading);
+  if (camMode === 0) {
+    camTarget.set(carState.pos.x - sinH * 0.45, carState.pos.y + 1.48, carState.pos.z - cosH * 0.45);
+    camLook.set(carState.pos.x + sinH * 28, carState.pos.y + 0.72, carState.pos.z + cosH * 28);
+    camera.fov = 66 + (Math.abs(carState.speed) / 95) * 10;
+  } else if (camMode === 1) {
+    camTarget.set(carState.pos.x - sinH * 7.2, carState.pos.y + 2.55, carState.pos.z - cosH * 7.2);
+    camLook.set(carState.pos.x + sinH * 14, carState.pos.y + 0.9, carState.pos.z + cosH * 14);
+    camera.fov = 60 + (Math.abs(carState.speed) / 95) * 12;
+  } else {
+    camTarget.set(carState.pos.x + sinH * 0.25, carState.pos.y + 0.92, carState.pos.z + cosH * 0.25);
+    camLook.set(carState.pos.x + sinH * 30, carState.pos.y + 0.72, carState.pos.z + cosH * 30);
+    camera.fov = 72 + (Math.abs(carState.speed) / 95) * 8;
+  }
+  camera.updateProjectionMatrix();
+  if (camMode === 1) camera.position.lerp(camTarget, Math.min(1, dt * 12));
+  else camera.position.copy(camTarget);
+  camera.lookAt(camLook);
+
+  if (!debugRenderPaused) renderer.render(scene, camera);
+}
+
+// --- UI Bindings ---
+function renderGarage() {
+  const grid = document.getElementById('car-grid'); grid.innerHTML = '';
+  CARS.forEach((c, idx) => {
+    const b = document.createElement('button'); b.type = 'button';
+    b.className = 'car-opt' + (idx === selectedIdx ? ' selected' : '');
+    b.innerHTML = `<div class="car-opt-top"><span class="swatch" style="background:${c.hex}"></span><span class="car-opt-name">${c.name}</span></div><div class="car-opt-code">${c.code}</div>`;
+    b.addEventListener('click', () => { selectedIdx = idx; setAudioProfile(c.id); if (revTestActive) stopRevTest(); renderGarage(); });
+    grid.appendChild(b);
+  });
+}
+
+document.getElementById('btn-rev-test').addEventListener('click', () => {
+  const c = CARS[selectedIdx];
+  runRevTest(c.id, c.name);
+});
+
+document.getElementById('btn-pick-track').addEventListener('click', () => {
+  document.getElementById('track-file-input').click();
+});
+document.getElementById('track-file-input').addEventListener('change', (e) => {
+  const f = e.target.files && e.target.files[0];
+  if (!f) return;
+  if (customTrackBlobUrl) URL.revokeObjectURL(customTrackBlobUrl);
+  customTrackBlobUrl = URL.createObjectURL(f);
+  trackLoaded = false;
+  document.getElementById('track-status').innerHTML = `<strong>已選取賽道</strong>：${f.name} (${(f.size / 1048576).toFixed(1)} MB)`;
+  document.getElementById('hud-track-name').textContent = f.name.replace(/\.glb$/i, '').toUpperCase();
+});
+
+document.getElementById('btn-start').addEventListener('click', async () => {
+  initAudio();
+  document.getElementById('garage-modal').classList.add('hidden');
+  try {
+    if (!trackLoaded) {
+      await loadTrackGLB(customTrackBlobUrl || DEFAULT_TRACK_URL);
+    }
+    stopRevTest();
+    setAudioProfile(CARS[selectedIdx].id);
+    await loadSelectedCar(CARS[selectedIdx]);
+    resetToStart();
+    isPaused = false;
+    showToast(customTrackBlobUrl ? '已載入自訂賽道，可點「≡ 選單」切換落點或設起點' : '已定位至上海大直道起跑線（可於「≡ 選單」開啟陀螺儀）');
+  } catch {
+    document.getElementById('garage-modal').classList.remove('hidden');
+  }
+});
+
+document.getElementById('btn-garage').addEventListener('click', () => { isPaused = true; renderGarage(); document.getElementById('garage-modal').classList.remove('hidden'); });
+document.getElementById('btn-cam').addEventListener('click', () => { camMode = (camMode + 1) % 3; document.getElementById('btn-cam').textContent = '視角: ' + CAM_NAMES[camMode]; });
+document.getElementById('btn-drs').addEventListener('click', () => { initAudio(); carState.drsOpen = !carState.drsOpen; showToast(carState.drsOpen ? 'DRS 已開啟' : 'DRS 關閉'); });
+document.getElementById('btn-auto').addEventListener('click', () => {
+  autoThrottle = !autoThrottle;
+  const el = document.getElementById('btn-auto');
+  el.textContent = '自動油門: ' + (autoThrottle ? '開' : '關');
+  el.classList.toggle('active', autoThrottle);
+});
+document.getElementById('btn-mute').addEventListener('click', () => { isMuted = !isMuted; document.getElementById('btn-mute').textContent = '音效: ' + (isMuted ? '關' : '開'); });
+document.getElementById('btn-reset').addEventListener('click', () => { resetToStart(); showToast('已回到起跑點'); });
+document.getElementById('btn-next-spawn').addEventListener('click', () => {
+  if (!roadCandidates.length) return;
+  spawnIdx = (spawnIdx + 1) % roadCandidates.length;
+  placeCarAt(roadCandidates[spawnIdx], carState.heading);
+  showToast(`已切換落點 (${spawnIdx + 1}/${roadCandidates.length})`);
+});
+document.getElementById('btn-set-start').addEventListener('click', () => {
+  carState.startPos.copy(carState.pos);
+  carState.startHeading = carState.heading;
+  saveCustomSpawn(carState.pos, carState.heading);
+  carState.lapTime = 0; carState.leftStart = false;
+  showToast('已儲存目前位置為你的專屬起跑線');
+});
+document.getElementById('btn-cal').addEventListener('click', () => { gyroZeroOffset = gyroRawTilt; showToast('已校正水平'); });
+document.getElementById('btn-gyro').addEventListener('click', () => {
+  if (!gyroEnabled) {
+    const enable = () => {
+      gyroEnabled = true; gyroZeroOffset = gyroRawTilt;
+      document.getElementById('btn-gyro').textContent = '陀螺儀: 開';
+      document.getElementById('btn-gyro').classList.add('active');
+      document.getElementById('btn-cal').style.display = 'inline-block';
+      showToast('已開啟 iPhone 傾斜轉向');
+    };
+    if (typeof DeviceOrientationEvent !== 'undefined' && typeof DeviceOrientationEvent.requestPermission === 'function') {
+      DeviceOrientationEvent.requestPermission().then(r => { if (r === 'granted') enable(); else showToast('請允許 Safari 動作權限'); }).catch(() => showToast('需於 HTTPS 網址啟用陀螺儀'));
+    } else enable();
+  } else {
+    gyroEnabled = false; gyroSteer = 0;
+    document.getElementById('btn-gyro').textContent = '陀螺儀: 關';
+    document.getElementById('btn-gyro').classList.remove('active');
+    document.getElementById('btn-cal').style.display = 'none';
+  }
+});
+
+window.addEventListener('deviceorientation', e => {
+  if (e.beta === null && e.gamma === null) return;
+  const angle = (window.screen && window.screen.orientation && typeof window.screen.orientation.angle === 'number')
+    ? window.screen.orientation.angle : (typeof window.orientation === 'number' ? window.orientation : 0);
+  let raw = 0;
+  if (angle === 90) raw = -(e.beta || 0);
+  else if (angle === -90 || angle === 270) raw = (e.beta || 0);
+  else raw = -(e.gamma || 0);
+  gyroRawTilt = raw;
+  if (!gyroEnabled) return;
+  gyroSteer = Math.max(-1, Math.min(1, (raw - gyroZeroOffset) / 26));
+});
+
+function bindTouch(id, f) {
+  const el = document.getElementById(id);
+  const on = e => { e.preventDefault(); initAudio(); touch[f] = true; el.classList.add('pressed'); };
+  const off = e => { e.preventDefault(); touch[f] = false; el.classList.remove('pressed'); };
+  el.addEventListener('touchstart', on, { passive: false });
+  el.addEventListener('touchend', off, { passive: false });
+  el.addEventListener('touchcancel', off, { passive: false });
+  el.addEventListener('mousedown', on); el.addEventListener('mouseup', off); el.addEventListener('mouseleave', off);
+}
+bindTouch('t-left', 'left'); bindTouch('t-right', 'right'); bindTouch('t-gas', 'up'); bindTouch('t-brake', 'down');
+
+function handleResize() {
+  const w = window.visualViewport ? window.visualViewport.width : window.innerWidth;
+  const h = window.visualViewport ? window.visualViewport.height : window.innerHeight;
+  camera.aspect = w / h; camera.updateProjectionMatrix(); renderer.setSize(w, h);
+}
+window.addEventListener('resize', handleResize);
+if (window.visualViewport) window.visualViewport.addEventListener('resize', handleResize);
+
+renderGarage();
+requestAnimationFrame(loop);
+
+// --- Collapsible Top-Right Quick Menu ---
+const _menuBtn = document.getElementById('btn-menu-toggle');
+const _menuDrawer = document.getElementById('menu-drawer');
+if (_menuBtn && _menuDrawer) {
+  _menuBtn.addEventListener('click', (e) => {
+    e.stopPropagation();
+    _menuDrawer.classList.toggle('open');
+  });
+  document.addEventListener('click', (e) => {
+    if (!_menuDrawer.contains(e.target) && e.target !== _menuBtn) {
+      _menuDrawer.classList.remove('open');
+    }
+  });
+}
+
+
+// --- F1 25 SVG Curved Dial + ERS Battery + Live Delta Updater ---
+let f125Ers = 100;
+function updateF125Dial(rpmNorm, thr, brk, dt, lapTime, bestLap) {
+  const rpmArc = document.getElementById('f125-rpm-arc');
+  const thrArc = document.getElementById('f125-thr-arc');
+  const brkArc = document.getElementById('f125-brk-arc');
+  const ersFill = document.getElementById('f125-ers-fill');
+  const ersPct = document.getElementById('f125-ers-pct');
+  const deltaBox = document.getElementById('f125-delta');
+  const deltaVal = document.getElementById('f125-delta-val');
+
+  if (rpmArc) {
+    const pct = Math.max(4, Math.min(100, rpmNorm * 100));
+    rpmArc.style.strokeDashoffset = (100 - pct).toFixed(1);
+    rpmArc.style.stroke = rpmNorm > 0.84 ? '#c084fc' : (rpmNorm > 0.62 ? '#e10600' : '#00e676');
+  }
+  if (thrArc) thrArc.style.strokeDashoffset = (100 - thr * 100).toFixed(1);
+  if (brkArc) brkArc.style.strokeDashoffset = (100 - brk * 100).toFixed(1);
+
+  // 2026 350kW MGU-K ERS battery simulation
+  if (thr > 0.5) f125Ers = Math.max(12, f125Ers - dt * 5.2);
+  else if (brk > 0.1) f125Ers = Math.min(100, f125Ers + dt * 14.0);
+  else f125Ers = Math.min(100, f125Ers + dt * 2.5);
+  if (ersFill) ersFill.style.width = f125Ers.toFixed(0) + '%';
+  if (ersPct) ersPct.textContent = Math.round(f125Ers) + '%';
+
+  if (deltaBox && deltaVal) {
+    if (bestLap > 0 && lapTime > 0.5) {
+      const diff = lapTime - bestLap;
+      if (diff <= 0) {
+        deltaBox.className = 'f125-delta fast';
+        deltaVal.textContent = diff.toFixed(3);
+      } else {
+        deltaBox.className = 'f125-delta slow';
+        deltaVal.textContent = '+' + diff.toFixed(3);
+      }
+    } else {
+      deltaBox.className = 'f125-delta';
+      deltaVal.textContent = 'TIME TRIAL';
+    }
+  }
+}
+
+let debugRenderPaused = false;
+window.__F1_DEBUG__ = {
+  getState: () => ({
+    trackLoaded,
+    activeCarId,
+    currentPuId,
+    isPaused,
+    camMode,
+    carName: document.getElementById('hud-car-name').textContent,
+    pos: { x: carState.pos.x, y: carState.pos.y, z: carState.pos.z },
+    startPos: { x: carState.startPos.x, y: carState.startPos.y, z: carState.startPos.z },
+    heading: carState.heading,
+    speed: carState.speed,
+    kmh: Math.round(Math.abs(carState.speed) * 3.6),
+    drsOpen: carState.drsOpen,
+    lapTime: carState.lapTime,
+    gridTris: groundTriCount,
+    gridCells: groundGrid.size,
+    carChildCount: carRoot.children.length,
+    audioState: audioCtx ? audioCtx.state : 'uninitialized',
+    revTestActive
+  }),
+  setCamMode: (m) => {
+    camMode = m;
+    document.getElementById('btn-cam').textContent = '視角: ' + CAM_NAMES[camMode];
+    snapCamera();
+  },
+  setPose: (x, y, z, heading) => {
+    placeCarAt(new THREE.Vector3(x, y, z), heading);
+  },
+  sampleGround: (x, z, refY) => sampleGroundHeight(x, z, refY, 5, 10),
+  pauseRender: (v) => { debugRenderPaused = !!v; },
+  renderOnce: () => { renderer.render(scene, camera); }
+};
+
+</script>
+</body>
+</html>
